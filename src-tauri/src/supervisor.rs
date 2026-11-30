@@ -432,16 +432,26 @@ pub fn confirm_before_interrupt(app: &tauri::AppHandle, body: &str) -> bool {
     if !tasks_likely_active(app) {
         return true;
     }
-    // 已有框在开：官方语义是「并入已有对话框」，即本次请求放弃、不重复弹框
+    // 已有框在开：官方语义是「并入已有对话框」，即本次请求放弃、不重复弹框。
+    // 此前静默 false——调用方（升级/更新）只闪一句状态文字，日志零痕迹，
+    // 2026-11-30 实机排查升级故障时此分支完全不可见，至少落日志留证
     if state
         .quit_prompt_open
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
+        if let Some(mut log) = runtime::open_log_append() {
+            use std::io::Write;
+            let _ = writeln!(log, "[确认] 有确认框占线，本次请求放弃（不执行、不弹框）");
+        }
         return false;
     }
     let allowed = confirm_interrupt(app, body);
     state.quit_prompt_open.store(false, Ordering::SeqCst);
+    if let Some(mut log) = runtime::open_log_append() {
+        use std::io::Write;
+        let _ = writeln!(log, "[确认] 任务确认框结果：{}", if allowed { "继续" } else { "取消" });
+    }
     allowed
 }
 

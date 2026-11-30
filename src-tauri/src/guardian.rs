@@ -349,6 +349,20 @@ pub fn classify_line(line: &str) -> Option<RuleHit> {
             advice: "在托盘重试「安装/更新数字分身套件」；若连续失败，先导出诊断包".into(),
         });
     }
+    // 运行时升级被系统级写入拦截（2026-11-30 实机：node\ 目录下可执行文件的写入
+    // 被按目录拦截，npm 必 EPERM；壳侧 npm_command 已有影子副本自愈，走到这条
+    // 失败线说明主/影双拦）。无白名单动作，立案留证 + 指引根治。
+    if line.starts_with("[upgrade] 失败") && line.contains("EPERM") {
+        return Some(RuleHit {
+            category: "runtime_upgrade_blocked",
+            severity: "error",
+            diagnosis: "DSH 运行时升级被系统级写入拦截（EPERM，主/影副本双拦）".into(),
+            action: None,
+            advice: "请将数据目录加入安全软件信任区/白名单后，在托盘重试「升级 DSH 运行时」；\
+                     详情见日志中 [upgrade] / [npm] 段落"
+                .into(),
+        });
+    }
     // profile bundle 失联：核心更新清空/迁移丢失 → 补装 profile 插件。
     // 「skipping」前缀 = dsh 主动跳过继续跑（非致命），降级 warn 避免错误级噪音
     if line.contains("cannot resolve profile bundle") {
