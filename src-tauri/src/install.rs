@@ -206,14 +206,15 @@ fn portable_node_bin_dir() -> PathBuf {
         })
 }
 
-/// 给命令前置指定 node 可执行目录到 PATH（Unix 的 npm 脚本用 `#!/usr/bin/env node`
+/// 给命令前置便携 node 可执行目录到 PATH（Unix 的 npm 脚本用 `#!/usr/bin/env node`
 /// 找解释器；Windows 的 npm 生命周期脚本（koffi/node-pty 的 `cmd /c node …`）同样
 /// 靠 PATH 找 node——npm 7+ 已移除 scripts-prepend-node-path，不再自动补）。
 /// （真实故障 2026-09-16：Windows 曾误前置 `node\bin`——不存在的目录，无系统 Node
 /// 的新机器上 koffi 安装脚本解析不到 node，`npm install` 退出码 1，首启自愈失败；
 /// 有系统 Node 的机器被 PATH 兜底掩盖。）
-/// 由 npm_command 传入与所选 node 配套的目录（影子副本生效时为影子目录）。
-fn prepend_node_path_from(c: &mut Command, node_bin: &Path) {
+/// 由 npm_command 统一调用（调用方不再自行前置）。
+fn prepend_node_path(c: &mut Command) {
+    let node_bin = portable_node_bin_dir();
     let sep = if cfg!(windows) { ";" } else { ":" };
     let sys = std::env::var("PATH").unwrap_or_default();
     c.env("PATH", format!("{}{}{}", node_bin.display(), sep, sys));
@@ -302,203 +303,29 @@ pub fn installed_dsh_version() -> Option<String> {
         .map(String::from)
 }
 
-/// npm 专用 Node 影子目录（runtime_root 直下，与 node\ 平级）。
-/// 2026-11-30 真机实测：node\ 目录下的可执行文件的一切文件写入被系统级按目录
-/// 拦截（同一字节拷到平级 node2\ 子目录即恢复，系统 Node 正常，node.exe 自 8 月
-/// 未被替换过），npm 在 node\ 的 node.exe 上必因 EPERM 死亡——把副本放到目录外
-/// 的影子处即可恢复。dsh 服务不受影响（不经此路径）。
-fn shadow_node_dir() -> PathBuf {
-    runtime::runtime_root().join("node-toolchain")
-}
-
-fn shadow_node_exe() -> PathBuf {
-    shadow_node_dir().join(if cfg!(windows) { "node.exe" } else { "node" })
-}
-
-/// 影子目录的源指纹文件：记录拷贝时源的大小/修改时间，源被替换（如运行时重装换
-/// node.exe）后据此刷新副本，避免 npm 拿到过期 ABI 的 node。
-fn shadow_stamp_file() -> PathBuf {
-    shadow_node_dir().join("node.src-meta")
-}
-
-/// 源文件指纹：`<字节数>:<修改时间秒>`。读取失败（无文件等）返回 None。
-fn source_stamp(src: &Path) -> Option<String> {
-    let m = std::fs::metadata(src).ok()?;
-    let mt = m
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs();
-    Some(format!("{}:{mt}", m.len()))
-}
-
-/// 影子副本是否需要（重）生成：副本缺失、指纹文件缺失、或指纹与源不一致。
-/// 纯元数据比较（便于单测，不 spawn 进程）。
-fn shadow_needs_refresh(src: &Path, dst: &Path, stamp_file: &Path) -> bool {
-    // 就绪 = 副本存在（是文件）且指纹与源一致；其余一律视为需要刷新
-    let Some(stamp) = source_stamp(src) else { return true };
-    match (std::fs::metadata(dst), std::fs::read_to_string(stamp_file)) {
-        (Ok(d), Ok(s)) => !(d.is_file() && s.trim() == stamp),
-        _ => true,
-    }
-}
-
-/// 保障影子副本就绪：缺失/过期时从源重建。返回影子 node 路径。
-fn ensure_shadow_node(src: &Path) -> Result<PathBuf, String> {
-    let dst = shadow_node_exe();
-    if !shadow_needs_refresh(src, &dst, &shadow_stamp_file()) {
-        return Ok(dst);
-    }
-    std::fs::create_dir_all(shadow_node_dir())
-        .map_err(|e| format!("影子目录无法创建（{}）：{e}", shadow_node_dir().display()))?;
-    std::fs::copy(src, &dst)
-        .map_err(|e| format!("影子副本拷贝失败（{} → {}）：{e}", src.display(), dst.display()))?;
-    let _ = std::fs::write(&shadow_stamp_file(), source_stamp(src).unwrap_or_default());
-    Ok(dst)
-}
-
-/// 探测给定 node 能否在 npm 缓存临时目录完成一次「写+删」——npm 的一切操作
-/// （view/install/rebuild）都从这里开始。spawn + try_wait 轮询形态同
-/// web_supports_no_open：11-05 事故证明环境可把文件操作无限挂起，.output()
-/// 同步等待有整壳卡死前科。超时按「被拦」处理（宁可多一次影子拷贝，不可漏报）。
-fn probe_node_write(node: &Path) -> Result<(), String> {
-    let probe_dir = active_root()
-        .join("cache")
-        .join("npm")
-        .join("_cacache")
-        .join("tmp");
-    if let Err(e) = std::fs::create_dir_all(&probe_dir) {
-        return Err(format!(
-            "npm 缓存临时目录无法创建（{}）：{e}",
-            probe_dir.display()
-        ));
-    }
-    let target = probe_dir.join(format!("npm-write-probe-{}", std::process::id()));
-    let script = format!(
-        "const fs=require('fs');try{{fs.writeFileSync({target:?},'x');fs.unlinkSync({target:?});}}catch(e){{console.error((e.code||'')+':'+(e.message||e));process.exit(3)}}",
-        target = target,
-    );
-    let mut c = Command::new(node);
-    c.arg("-e").arg(&script);
-    if runtime::configure_command(&mut c).is_err() {
-        return Err("探测进程环境构造失败".into());
-    }
-    let Ok(mut child) = no_window(&mut c)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    else {
-        return Err("探测进程无法启动".into());
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if status.success() {
-                    return Ok(());
-                }
-                let mut err_text = String::new();
-                if let Some(mut p) = child.stderr.take() {
-                    use std::io::Read;
-                    let _ = p.read_to_string(&mut err_text);
-                }
-                return Err(if err_text.trim().is_empty() {
-                    format!("写入探测失败（退出码 {status}）")
-                } else {
-                    format!("写入探测失败：{}", err_text.trim())
-                });
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("写入探测超时（进程被环境挂起）".into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-            Err(e) => return Err(format!("写入探测失败：{e}")),
-        }
-    }
-}
-
-/// 影子选择纯逻辑（便于单测）：主探测通过 → 主副本；主被拦而影子通过 → 影子；
-/// 两者皆拦 → 携带双路径的可读错误。返回 (node_exe, PATH 前置目录)。
-fn choose_npm_node(
-    primary: &Path,
-    shadow: &Path,
-    primary_probe: Result<(), String>,
-    shadow_probe: Result<(), String>,
-) -> Result<(PathBuf, PathBuf), String> {
-    let bin_of = |p: &Path| -> PathBuf {
-        p.parent()
-            .map(|d| d.to_path_buf())
-            .unwrap_or_else(|| p.to_path_buf())
-    };
-    match (primary_probe, shadow_probe) {
-        (Ok(()), _) => Ok((primary.to_path_buf(), bin_of(primary))),
-        (Err(_), Ok(())) => Ok((shadow.to_path_buf(), bin_of(shadow))),
-        (Err(p_err), Err(s_err)) => Err(format!(
-            "npm 无法写入缓存：主副本 {p} 与影子副本 {s} 均被拦截（主：{p_err}；影：{s_err}）。\
-             这是安全软件按目录拦截进程写入的典型特征——请将数据目录 {root} \
-             加入安全软件信任区/白名单后在托盘重试「升级 DSH 运行时」。",
-            p = primary.display(),
-            s = shadow.display(),
-            root = runtime::runtime_root().display(),
-        )),
-    }
-}
-
-/// npm 运行用的 node 可执行：主副本写探测通过即用主副本（健康机器零行为变化）；
-/// 被拦则落影子副本并留证日志。
-fn npm_toolchain_node() -> Result<(PathBuf, PathBuf), String> {
-    let primary = suite_node_exe()?;
-    let primary_probe = probe_node_write(&primary);
-    if primary_probe.is_ok() {
-        let bin = primary
-            .parent()
-            .map(|d| d.to_path_buf())
-            .ok_or("主 node 路径无父目录")?;
-        return Ok((primary, bin));
-    }
-    let shadow = ensure_shadow_node(&primary)?;
-    let chosen = choose_npm_node(&primary, &shadow, primary_probe, probe_node_write(&shadow))?;
-    if chosen.0 == shadow {
-        if let Some(mut log) = runtime::open_log_append() {
-            use std::io::Write;
-            let _ = writeln!(
-                log,
-                "[自愈] npm 检测到 {} 写入被系统级拦截（EPERM），改用影子副本 {} 执行（dsh 服务不受影响）",
-                primary.display(),
-                shadow.display()
-            );
-        }
-    }
-    Ok(chosen)
-}
-
 /// 所有平台使用自带 Node + npm-cli.js，配置与缓存收进应用目录，不回退系统 npm。
-/// node 经 npm_toolchain_node 取得（主副本写入被拦时自动切换影子副本）；PATH 前置
-/// 与所选 node 配套——npm 生命周期脚本（koffi/node-pty 的 node 调用，2026-09-16
-/// 教训）必须解析到同一份可写的 node，因此在此集中前置，调用方不再自行 prepend。
+/// PATH 前置便携 node 目录在此集中完成（npm 生命周期脚本靠 PATH 找 node，见
+/// prepend_node_path），调用方不再自行前置。
+///
+/// v0.1.93 曾在这里加过「写探测 + 影子 Node」：探测到 node.exe 写入被拒，就把 exe 拷到
+/// node-toolchain\ 再用副本跑 npm。v0.1.94 删除。2026-12-01 查明那个写入拒绝只在个别
+/// 会话上下文里出现（诊断 shell 里如此，关闭工具沙箱亦然；应用自身的安装流程用同一个
+/// node.exe 写入正常），对应用是死代码；而它起作用的方式是把 exe 换个目录以绕开一个
+/// 来源不明的限制，不该留在产品里。
 fn npm_command() -> Result<Command, String> {
-    let (node, node_bin) = npm_toolchain_node()?;
-    npm_command_with_node(&node, &node_bin)
-}
-
-/// npm 命令构造（给定 node 与配套 PATH 目录）：配置逻辑与「选哪个 node」解耦，
-/// 单测用占位文件即可验证配置不外溢，无需真实可执行。
-fn npm_command_with_node(node: &Path, node_bin: &Path) -> Result<Command, String> {
+    let node = suite_node_exe()?;
     let cli = runtime::portable_npm_cli_js().ok_or("应用自带 npm 不完整，请修复运行环境")?;
     let mut cmd = Command::new(node);
     cmd.arg(cli);
     runtime::configure_command(&mut cmd)?;
-    prepend_node_path_from(&mut cmd, &node_bin);
+    prepend_node_path(&mut cmd);
     Ok(cmd)
 }
 
+
 /// 查询失败的错误文案（纯函数便于单测）：保留 npm stderr 头部 3 行（`code/syscall/
-/// path` 就在最前），整段此前被丢弃、真机故障（EPERM 写拦截）无从诊断。
+/// path` 就在最前）。此前整段被丢弃，npm 一旦非零退出就只能看到裸「退出码非零」，
+/// 实机故障无从诊断。
 fn format_query_failure(tag: &str, stderr: &str) -> String {
     let head: Vec<&str> = stderr
         .lines()
@@ -529,7 +356,7 @@ fn dist_tag_version(tag: &str) -> Result<String, String> {
             }
             Ok(o) => {
                 // stderr 全文落日志 + 头部摘要进错误文案：此前整段丢弃，
-                // 2026-11-30 真机 EPERM 写拦截只能看到裸「退出码非零」，无从诊断
+                // 此前失败时 stderr 整段丢弃，只剩裸「退出码非零」，无从诊断
                 let err = readable_output(&o.stderr);
                 if let Some(mut log) = runtime::open_log_append() {
                     use std::io::Write;
@@ -558,9 +385,9 @@ fn extract_dist_tag(json: &str, tag: &str) -> Option<String> {
 }
 
 /// dist-tag 的 HTTP 直查兜底：registry 的 `/-/package/@deepseek-ai%2Fdsh/dist-tags`
-/// 端点零认证，curl 直取（下载/解压同款系统工具链，零新依赖）。npm 视角整体瘫痪时
-/// （2026-11-30 实机：node\ 下可执行文件写入被按目录拦截，npm view 必 EPERM）查询
-/// 仍可用——只有真正写 node_modules 的安装步骤需要可写的 npm（由影子副本兜底）。
+/// 端点零认证，curl 直取（下载/解压同款系统工具链，零新依赖）。npm 查询整体不可用时
+/// （三个 tag 两个源全败，例如 npm 写自身缓存被拒）查询仍可用——「查最新版本」本来
+/// 就不需要写 node_modules，不该被 npm 的写入问题拖死。
 fn http_dist_tag(tag: &str) -> Result<String, String> {
     let urls = [
         "https://registry.npmmirror.com/-/package/@deepseek-ai%2Fdsh/dist-tags",
@@ -620,9 +447,8 @@ fn target_version() -> Result<String, String> {
         }
     }
     if best.is_none() {
-        // npm 视角整体不可用——查询与 npm 解耦：registry dist-tags 端点 curl 直取
-        // （2026-11-30 实机：node\ 下可执行文件写入被按目录拦截，npm view 必 EPERM；
-        // 此前三 tag 两源六连败只剩裸「退出码非零」，升级功能整体瘫痪）
+        // npm 查询整体不可用——查询与 npm 解耦：registry dist-tags 端点 curl 直取。
+        // 此前三 tag 两源全败就只剩裸「退出码非零」，升级功能整体瘫痪
         if let Some(mut log) = runtime::open_log_append() {
             use std::io::Write;
             let _ = writeln!(log, "[upgrade] npm 查询失败（{last_err}），走 HTTP dist-tags 兜底");
@@ -2939,12 +2765,8 @@ mod tests {
                 std::fs::write(file, "测试占位").unwrap();
             }
         }) else { return };
-        // 配置断言走 npm_command_with_node：node 选择（写探测+影子）是独立逻辑，
-        // 占位文件无法 spawn，不该让配置测试依赖真实可执行
-        let node = runtime::node_exe();
-        let node_bin = node.parent().unwrap().to_path_buf();
-        let cmd = npm_command_with_node(&node, &node_bin).unwrap();
-        assert_eq!(cmd.get_program(), node.as_os_str());
+        let cmd = npm_command().unwrap();
+        assert_eq!(cmd.get_program(), runtime::node_exe().as_os_str());
         let env: std::collections::HashMap<_, _> = cmd.get_envs().collect();
         for key in ["npm_config_cache", "npm_config_prefix", "npm_config_userconfig", "npm_config_globalconfig", "PNPM_HOME", "COREPACK_HOME"] {
             let value = env.get(std::ffi::OsStr::new(key)).and_then(|v| *v)
@@ -3342,7 +3164,7 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
 
     #[test]
     fn format_query_failure_keeps_stderr_head_for_diagnosis() {
-        // npm 错误块的 code/syscall/path 就在头部 3 行——诊断 EPERM 写拦截靠它
+        // npm 错误块的 code/syscall/path 就在头部 3 行——排查故障靠它们
         let stderr = "npm error code EPERM\nnpm error syscall open\nnpm error path C:\\cache\\tmp\\x\nnpm error More lines that must be dropped";
         let d = format_query_failure("alpha", stderr);
         assert!(d.contains("npm view alpha"), "{d}");
@@ -3350,46 +3172,6 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         assert!(!d.contains("must be dropped"), "只保留头部 3 行: {d}");
         // 空 stderr 退化为旧文案（不产出空泛括号）
         assert_eq!(format_query_failure("latest", "  \n "), "npm view latest 退出码非零");
-    }
-
-    #[test]
-    fn shadow_needs_refresh_on_missing_or_metadata_change() {
-        let dir = std::env::temp_dir().join(format!("dsh-shadow-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("src.exe");
-        let dst = dir.join("dst.exe");
-        let stamp = dir.join("node.src-meta");
-        std::fs::write(&src, b"AAAA").unwrap();
-        // 源缺失：无法建立指纹，一律视为需要刷新
-        assert!(shadow_needs_refresh(&dir.join("nope"), &dst, &stamp));
-        // 副本/指纹缺失：需要刷新
-        assert!(shadow_needs_refresh(&src, &dst, &stamp));
-        // 拷贝 + 写指纹后：不再刷新
-        std::fs::copy(&src, &dst).unwrap();
-        std::fs::write(&stamp, source_stamp(&src).unwrap()).unwrap();
-        assert!(!shadow_needs_refresh(&src, &dst, &stamp));
-        // 源内容变化（长度不同）：重新刷新
-        std::fs::write(&src, b"AAAAAAA").unwrap();
-        assert!(shadow_needs_refresh(&src, &dst, &stamp));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn choose_npm_node_prefers_primary_falls_back_to_shadow() {
-        let ok: Result<(), String> = Ok(());
-        let err: Result<(), String> = Err("写入探测失败：EPERM: operation not permitted".into());
-        let (p, s) = (Path::new("P-NODE"), Path::new("S-NODE"));
-        // 主健康：用主（影子逻辑完全不触发）
-        let (node, _) = choose_npm_node(p, s, ok.clone(), ok.clone()).unwrap();
-        assert_eq!(node, Path::new("P-NODE"));
-        // 主被拦、影子可用：切影子
-        let (node, _) = choose_npm_node(p, s, err.clone(), ok).unwrap();
-        assert_eq!(node, Path::new("S-NODE"));
-        // 双拦：可读错误必须点名两个路径与数据目录
-        let e = choose_npm_node(p, s, err.clone(), err).unwrap_err();
-        assert!(e.contains("P-NODE") && e.contains("S-NODE"), "{e}");
-        assert!(e.contains("信任区") || e.contains("白名单"), "{e}");
     }
 
     #[test]

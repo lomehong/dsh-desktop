@@ -349,17 +349,18 @@ pub fn classify_line(line: &str) -> Option<RuleHit> {
             advice: "在托盘重试「安装/更新数字分身套件」；若连续失败，先导出诊断包".into(),
         });
     }
-    // 运行时升级被系统级写入拦截（2026-11-30 实机：node\ 目录下可执行文件的写入
-    // 被按目录拦截，npm 必 EPERM；壳侧 npm_command 已有影子副本自愈，走到这条
-    // 失败线说明主/影双拦）。无白名单动作，立案留证 + 指引根治。
+    // 运行时升级失败且报错里带 EPERM：npm 在某个环节写文件被系统拒绝（v0.1.93 起
+    // dist_tag_version 把 npm stderr 头部三行带进了错误文案，所以这里看得到错误码）。
+    // 只陈述现象、不猜原因：2026-11-30 排查时曾把同类现象写成「安全软件按目录拦截」，
+    // 事后未能证实，v0.1.94 改为中性表述。无自动动作，立案留证 + 指引排查。
     if line.starts_with("[upgrade] 失败") && line.contains("EPERM") {
         return Some(RuleHit {
             category: "runtime_upgrade_blocked",
             severity: "error",
-            diagnosis: "DSH 运行时升级被系统级写入拦截（EPERM，主/影副本双拦）".into(),
+            diagnosis: "DSH 运行时升级失败：npm 写文件被系统拒绝（EPERM）".into(),
             action: None,
-            advice: "请将数据目录加入安全软件信任区/白名单后，在托盘重试「升级 DSH 运行时」；\
-                     详情见日志中 [upgrade] / [npm] 段落"
+            advice: "在托盘重试「升级 DSH 运行时」；仍失败时查看运行时日志中 [upgrade] / [npm] 段落，\
+                     里面有 npm 报错的文件路径"
                 .into(),
         });
     }
