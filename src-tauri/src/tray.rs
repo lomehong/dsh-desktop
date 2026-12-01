@@ -489,6 +489,20 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
         MenuEntry::Item { id: "restart", label: t("menu.restart_local").into() },
         MenuEntry::Item { id: "upgrade", label: t("menu.upgrade").into() },
     ];
+    // Windows 电脑操作提供方（v0.1.94）：上游未发布 cua-windows 的后端，可一键切到官方
+    // Cua Driver 提供方。只在有 profile 启用电脑操作组合包时出现；标签随当前状态在
+    // 「切换 / 还原」间翻转。必须在应用的进程里执行——官方安装命令在应用之外启动时，
+    // 部分机器上会被拒写入（2026-12-01 实机，见 cua_provider.rs）。
+    if let Some(choice) = crate::cua_provider::current_choice() {
+        service_items.push(MenuEntry::Item {
+            id: "cua-provider",
+            label: match choice {
+                crate::cua_provider::Provider::CuaDriverNative => t("menu.cua_provider_restore"),
+                crate::cua_provider::Provider::CuaWindows => t("menu.cua_provider_switch"),
+            }
+            .into(),
+        });
+    }
     if !ctx.portable {
         // 应用本体更新（tauri-plugin-updater）面向安装版
         service_items.push(MenuEntry::Item {
@@ -883,6 +897,20 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             "upgrade" => {
                 let handle = app.clone();
                 std::thread::spawn(move || crate::install::upgrade_runtime(&handle));
+            }
+            "cua-provider" => {
+                // 按当前状态取反：已切换 → 还原；未切换 → 切到官方 Cua Driver 提供方。
+                // 流程自带任务确认框、服务停启与结果提示。
+                let spec = match crate::cua_provider::current_choice() {
+                    Some(crate::cua_provider::Provider::CuaDriverNative) => "cua-windows",
+                    _ => "cua-driver-native",
+                };
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    let _ = crate::cua_provider::apply(&handle, spec, true);
+                    // 菜单标签随切换结果翻转
+                    crate::tray::rebuild(&handle);
+                });
             }
             "wizard" => {
                 crate::persona::reopen(app);

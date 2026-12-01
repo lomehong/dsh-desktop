@@ -107,6 +107,12 @@ fn cua_provider_arg() -> Option<String> {
     (!value.starts_with("--")).then(|| value.clone())
 }
 
+/// 命令行冷启动模式（--cua-provider）的进程退出码。Tauri 的 `handle.exit(code)` 只触发
+/// 退出流程，进程本身仍以 0 结束；要让脚本拿到失败码，须在退出收尾后自行
+/// `std::process::exit`（Tauri 文档的做法）。0 = 走普通退出。
+/// 2026-12-01 实机：首版漏了这一步，官方安装失败后调用方看到的仍是退出码 0。
+static CLI_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 #[tauri::command]
 fn get_status(window: tauri::WebviewWindow, state: tauri::State<AppState>) -> StartupStatus {
     if !caller_is_local(&window) {
@@ -867,6 +873,8 @@ fn main() {
                             1
                         }
                     };
+                    // 先记下再请求退出：退出收尾（RunEvent::Exit）据此设置进程退出码
+                    CLI_EXIT_CODE.store(code, std::sync::atomic::Ordering::SeqCst);
                     handle.exit(code);
                 });
                 return Ok(());
@@ -972,6 +980,11 @@ fn main() {
                 supervisor::stop_proxy(app);
                 // 青鸟：有界 flush 队列（默认走完 2 次尝试 + 落盘兜底）
                 qingniao_bridge::close();
+                // 命令行冷启动模式：把真实退出码交给调用方（收尾已全部做完）
+                let code = CLI_EXIT_CODE.load(std::sync::atomic::Ordering::SeqCst);
+                if code != 0 {
+                    std::process::exit(code);
+                }
             }
         });
 }

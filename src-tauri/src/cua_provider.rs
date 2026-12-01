@@ -221,9 +221,43 @@ fn pump<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Ve
     })
 }
 
+/// 子进程结果：是否成功，以及 stderr 尾部摘要（诊断用）。
+#[derive(Debug)]
+struct Outcome {
+    success: bool,
+    stderr_tail: String,
+}
+
+/// 取文本末尾几行非空内容拼成一句摘要（带进结果文案，省得翻日志）。
+fn tail_of(text: &str) -> String {
+    let mut s: String = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if s.chars().count() > 400 {
+        s = s.chars().take(400).collect::<String>() + "…";
+    }
+    s
+}
+
+/// 官方命令是否因「文件访问被拒/被占用」而失败。这类失败在部分机器上时有时无
+/// （2026-12-01 实机：同一台机器 22:08 应用内的 npm 写入正常，22:38 命令行启动
+/// 的官方安装在创建 profile 锁文件时 EPERM；该应用日志里 09-25 也有 55 次 npm EPERM），
+/// 所以值得隔一会儿重试；其余失败重试没有意义。只识别错误码，不猜来源。
+fn is_transient_access_error(stderr: &str) -> bool {
+    stderr.contains("EPERM") || stderr.contains("EBUSY")
+}
+
 /// 运行一条命令，stdout/stderr 落日志；超过上限整树击杀并报错（不同步无限等待：
 /// 环境把子进程挂起有整壳卡死前科，见 web_supports_no_open 注释）。
-fn run_logged(c: &mut Command, cap: Duration) -> Result<bool, String> {
+fn run_logged(c: &mut Command, cap: Duration) -> Result<Outcome, String> {
     let mut log = runtime::open_log_append();
     let mut child = runtime::no_window(c)
         .stdout(Stdio::piped())
@@ -250,23 +284,53 @@ fn run_logged(c: &mut Command, cap: Duration) -> Result<bool, String> {
             }
         }
     };
-    for stream in streams {
+    let mut stderr = Vec::new();
+    for (i, stream) in streams.into_iter().enumerate() {
         if let Ok(bytes) = stream.join() {
             if let Some(f) = log.as_mut() {
                 let _ = f.write_all(&bytes);
             }
+            if i == 1 {
+                stderr = bytes;
+            }
         }
     }
-    Ok(status.success())
+    Ok(Outcome {
+        success: status.success(),
+        stderr_tail: tail_of(&String::from_utf8_lossy(&stderr)),
+    })
 }
 
 /// 官方命令：`dsh plugin --profile <name> <add|remove> <pkg>[@<version>]`。
-fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<bool, String> {
-    let Some(mut c) = install::dsh_cli_command() else {
-        return Err("便携运行时未就绪，无法执行 dsh plugin".into());
-    };
-    c.args(["plugin", "--profile", profile, action, spec]);
-    run_logged(&mut c, Duration::from_secs(600))
+/// 失败文案带 stderr 尾部摘要；文件访问被拒/被占用时最多重试 3 次、间隔 20 秒。
+fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<(), String> {
+    const ATTEMPTS: u32 = 3;
+    let mut last = String::new();
+    for attempt in 1..=ATTEMPTS {
+        let Some(mut c) = install::dsh_cli_command() else {
+            return Err("便携运行时未就绪，无法执行 dsh plugin".into());
+        };
+        c.args(["plugin", "--profile", profile, action, spec]);
+        let outcome = run_logged(&mut c, Duration::from_secs(600))?;
+        if outcome.success {
+            return Ok(());
+        }
+        last = outcome.stderr_tail;
+        log(&format!(
+            "{profile}：dsh plugin {action} {spec} 第 {attempt}/{ATTEMPTS} 次失败：{}",
+            if last.is_empty() { "（无 stderr 输出）".to_string() } else { last.clone() }
+        ));
+        if !is_transient_access_error(&last) {
+            return Err(format!("官方命令失败：{}", if last.is_empty() { "见日志" } else { &last }));
+        }
+        if attempt < ATTEMPTS {
+            std::thread::sleep(Duration::from_secs(20));
+        }
+    }
+    Err(format!(
+        "官方命令连续 {ATTEMPTS} 次因文件访问被拒而失败（{last}）。\
+         这个现象时有时无：可在应用运行时从托盘菜单「电脑操作」里重试，或稍后再试"
+    ))
 }
 
 fn log(msg: &str) {
@@ -339,9 +403,7 @@ fn switch_profile(name: &str, provider: Provider) -> Result<String, String> {
             let spec = format!("{NATIVE_PLUGIN}@{version}");
             // 先装后改覆盖层：官方安装失败时不留下一行指向不存在包的配置
             install::ensure_pnpm_available()?;
-            if !official_plugin_cmd(name, "add", &spec)? {
-                return Err(format!("官方安装命令失败（{spec}），输出见日志"));
-            }
+            official_plugin_cmd(name, "add", &spec)?;
             let next = upsert_block(&text);
             if next != text {
                 runtime::write_atomic(&patch, next.as_bytes())
@@ -377,15 +439,10 @@ fn switch_profile(name: &str, provider: Provider) -> Result<String, String> {
                     match install::ensure_pnpm_available()
                         .and_then(|_| official_plugin_cmd(name, "remove", NATIVE_PLUGIN))
                     {
-                        Ok(true) => notes.push("官方插件已卸载".to_string()),
-                        Ok(false) => {
-                            let warn = "官方卸载命令失败（依赖仍留在清单里，无害），输出见日志";
-                            log(&format!("{name}：[warn] {warn}"));
-                            notes.push(warn.to_string());
-                        }
+                        Ok(()) => notes.push("官方插件已卸载".to_string()),
                         Err(e) => {
                             log(&format!("{name}：[warn] 官方卸载命令未完成：{e}"));
-                            notes.push(format!("官方卸载命令未完成：{e}"));
+                            notes.push(format!("官方卸载命令未完成（依赖仍留在清单里，无害）：{e}"));
                         }
                     }
                 }
@@ -394,6 +451,36 @@ fn switch_profile(name: &str, provider: Provider) -> Result<String, String> {
             }
         },
     }
+}
+
+/// 停服务前的确认文案（纯函数便于单测）。还原时必须说清后果：上游没发布 cua-windows
+/// 的后端，还原回去电脑操作就是不可用，不能让用户以为是「修回去」。
+fn confirm_body(provider: Provider) -> String {
+    match provider {
+        Provider::CuaDriverNative => {
+            "将把 Windows 电脑操作切换为官方 Cua Driver 提供方（上游标为实验性，无需编译）。\n\
+             需要重启服务，会中断正在执行的任务。仍要继续吗？"
+                .into()
+        }
+        Provider::CuaWindows => {
+            "将还原为组合包默认的 cua-windows。上游尚未发布它的后端，还原后电脑操作不可用、\
+             插件页会显示异常。\n需要重启服务，会中断正在执行的任务。仍要继续吗？"
+                .into()
+        }
+    }
+}
+
+/// 托盘菜单用的当前状态：None = 没有 profile 启用电脑操作组合包（菜单项不出现）；
+/// Some(CuaDriverNative) = 已切换（菜单项变为「还原」）；Some(CuaWindows) = 组合包默认。
+pub fn current_choice() -> Option<Provider> {
+    let profiles = target_profiles();
+    if profiles.is_empty() {
+        return None;
+    }
+    let switched = profiles
+        .iter()
+        .any(|name| profile_switch_state(name) != SwitchedState::NotSwitched);
+    Some(if switched { Provider::CuaDriverNative } else { Provider::CuaWindows })
 }
 
 /// 切换 Windows 电脑操作提供方。`restart`：应用运行中调用时停服务、改完再启动；
@@ -415,10 +502,7 @@ pub fn apply(app: &tauri::AppHandle, spec: &str, restart: bool) -> Result<String
     let state: tauri::State<crate::AppState> = app.state();
     let remote = *state.mode.lock().unwrap() == "remote";
     if restart {
-        if !supervisor::confirm_before_interrupt(
-            app,
-            "切换电脑操作提供方需要重启服务，会中断正在执行的任务。仍要继续吗？",
-        ) {
+        if !supervisor::confirm_before_interrupt(app, &confirm_body(provider)) {
             log("已取消：任务确认未放行");
             return Err("已取消：等待当前任务结束后再试".into());
         }
@@ -484,8 +568,7 @@ pub fn repin_after_upgrade(version: &str) {
         let spec = format!("{NATIVE_PLUGIN}@{version}");
         let result = install::ensure_pnpm_available().and_then(|_| official_plugin_cmd(&name, "add", &spec));
         match result {
-            Ok(true) => log(&format!("{name}：已随运行时升级对齐 {spec}")),
-            Ok(false) => log(&format!("{name}：[warn] 对齐 {spec} 的官方命令失败，输出见日志")),
+            Ok(()) => log(&format!("{name}：已随运行时升级对齐 {spec}")),
             Err(e) => log(&format!("{name}：[warn] 对齐 {spec} 未完成：{e}")),
         }
     }
@@ -630,5 +713,34 @@ mod tests {
         let err = run_logged(&mut c, Duration::from_millis(800)).unwrap_err();
         assert!(err.contains("已终止"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(20), "超时后应及时返回");
+    }
+
+    /// 只有「文件访问被拒/被占用」才值得重试：以 stderr 尾部里出现的错误码为准。
+    #[test]
+    fn only_access_errors_are_retried() {
+        assert!(is_transient_access_error(
+            "Error: EPERM: operation not permitted, open 'C:\\x\\package.json.lock'"
+        ));
+        assert!(is_transient_access_error("npm error code EBUSY\nresource busy"));
+        assert!(!is_transient_access_error("npm error code E404\nNot found"));
+        assert!(!is_transient_access_error(""));
+    }
+
+    /// 摘要只取末尾几行非空内容并保持原顺序，超长截断。
+    #[test]
+    fn tail_keeps_last_lines_in_order() {
+        assert_eq!(tail_of("a\n\nb\n   \nc\n"), "a | b | c");
+        assert_eq!(tail_of("1\n2\n3\n4\n5\n"), "3 | 4 | 5");
+        assert_eq!(tail_of(""), "");
+        assert!(tail_of(&"x".repeat(1000)).chars().count() <= 401);
+    }
+
+    /// 还原文案必须写明后果（上游没发布后端，还原后不可用），不能读起来像「修回去」。
+    #[test]
+    fn confirm_body_states_consequences() {
+        let native = confirm_body(Provider::CuaDriverNative);
+        assert!(native.contains("Cua Driver") && native.contains("中断"), "{native}");
+        let back = confirm_body(Provider::CuaWindows);
+        assert!(back.contains("还原") && back.contains("不可用") && back.contains("中断"), "{back}");
     }
 }

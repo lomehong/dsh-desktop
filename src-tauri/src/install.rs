@@ -308,10 +308,12 @@ pub fn installed_dsh_version() -> Option<String> {
 /// prepend_node_path），调用方不再自行前置。
 ///
 /// v0.1.93 曾在这里加过「写探测 + 影子 Node」：探测到 node.exe 写入被拒，就把 exe 拷到
-/// node-toolchain\ 再用副本跑 npm。v0.1.94 删除。2026-12-01 查明那个写入拒绝只在个别
-/// 会话上下文里出现（诊断 shell 里如此，关闭工具沙箱亦然；应用自身的安装流程用同一个
-/// node.exe 写入正常），对应用是死代码；而它起作用的方式是把 exe 换个目录以绕开一个
-/// 来源不明的限制，不该留在产品里。
+/// node-toolchain\ 再用副本跑 npm。v0.1.94 删除。删除时的依据（那个写入拒绝只在诊断
+/// shell 里出现、对应用是死代码）已被 2026-12-01 查到的日志推翻，此处记录事实，不再下结论：
+/// 对应用自带 `node\node.exe` 的写入拒绝（EPERM，errno -4048）时有时无——应用日志 09-25
+/// 有 55 次 npm EPERM（在应用自身的安装流程里），12-01 22:38 在用户双击的 cmd 里建
+/// `profiles\web\package.json.lock` 被拒，而 12-01 20:03 与 22:08 应用内的套件安装、
+/// 升级写探测均正常。来源不明。它起作用的方式是把 exe 换个目录以绕开该限制。
 fn npm_command() -> Result<Command, String> {
     let node = suite_node_exe()?;
     let cli = runtime::portable_npm_cli_js().ok_or("应用自带 npm 不完整，请修复运行环境")?;
@@ -1313,8 +1315,9 @@ fn restore_cua_native() {
 /// 并声称壳会缓存/回填自建产物。事实是上游没有任何可下载的官方件（打包它的
 /// workflow 运行记录为 0），回填逻辑也只保留单个 exe（后端是多文件目录，回填后起不来）。
 /// 现在只指向官方件路线——同版本的官方 Cua Driver 提供方，经
-/// `--cua-provider cua-driver-native` 一键切换。已切换的机器、没启用电脑操作组合包的
-/// 机器都不再弹通知（后者只在日志留一行）。
+/// `--cua-provider cua-driver-native` 一键切换，或托盘菜单「电脑操作：切换到官方 Cua
+/// Driver 提供方…」在应用进程内执行。已切换的机器、没启用电脑操作组合包的机器都不再弹
+/// 通知（后者只在日志留一行）。
 fn check_cua_native_binary(app: &tauri::AppHandle) {
     if !cfg!(windows) {
         return;
@@ -1342,7 +1345,7 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
             if switched {
                 "已切换到官方 Cua Driver 提供方（--cua-provider cua-driver-native），属预期状态"
             } else {
-                "可切换到同版本的官方 Cua Driver 提供方：完全退出应用后运行 dsh-desktop.exe --cua-provider cua-driver-native"
+                "可切换到同版本的官方 Cua Driver 提供方：托盘菜单「电脑操作：切换到官方 Cua Driver 提供方…」，或完全退出应用后运行 dsh-desktop.exe --cua-provider cua-driver-native"
             }
         );
     }
@@ -1350,8 +1353,9 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
         return;
     }
     let guidance = "Windows 电脑操作暂不可用：上游尚未发布 cua-windows 的原生后端（npm 包不含该 exe），非本机问题。\
-                    可改用同版本的官方 Cua Driver 提供方（实验性，无需编译）：完全退出 DSH Desktop 后，\
-                    在命令行运行 dsh-desktop.exe --cua-provider cua-driver-native。详见运行时日志";
+                    可改用同版本的官方 Cua Driver 提供方（实验性，无需编译）：点托盘菜单「电脑操作：切换到官方 Cua \
+                    Driver 提供方…」，或完全退出 DSH Desktop 后在命令行运行 dsh-desktop.exe --cua-provider \
+                    cua-driver-native。详见运行时日志";
     crate::notifications::present(app, "电脑操作", guidance);
 }
 
