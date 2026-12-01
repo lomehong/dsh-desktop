@@ -221,36 +221,45 @@ fn pump<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Ve
     })
 }
 
-/// 子进程结果：是否成功，以及 stderr 尾部摘要（诊断用）。
+/// 子进程结果：是否成功、stderr 摘要（进结果文案）、以及完整 stderr 是否属于
+/// 「文件访问被拒/被占用」（判定必须看全文，见 summary_of）。
 #[derive(Debug)]
 struct Outcome {
     success: bool,
     stderr_tail: String,
+    access_refused: bool,
 }
 
-/// 取文本末尾几行非空内容拼成一句摘要（带进结果文案，省得翻日志）。
-fn tail_of(text: &str) -> String {
-    let mut s: String = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .rev()
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join(" | ");
+/// 失败摘要：优先取报错行（含 error / code: / errno / syscall 的非空行）前 3 条，没有则
+/// 取末尾 3 行；整体截断到 400 字符。
+///
+/// 不能只取末尾几行：Node 未捕获异常的要点在首行（`Error: EPERM: operation not
+/// permitted, open '…'`），末尾只有 `errno/code/syscall/path`、`}` 和版本号。
+/// 2026-12-01 实机因此只看到 `path: … | } | Node.js v24.19.0`，EPERM 字样不在其中。
+fn summary_of(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let looks_like_error = |l: &str| {
+        let s = l.to_ascii_lowercase();
+        s.contains("error") || s.contains("code:") || s.contains("errno") || s.contains("syscall")
+    };
+    let mut picked: Vec<&str> = lines.iter().copied().filter(|l| looks_like_error(l)).take(3).collect();
+    if picked.is_empty() {
+        picked = lines.iter().rev().take(3).rev().copied().collect();
+    }
+    let mut s = picked.join(" | ");
     if s.chars().count() > 400 {
         s = s.chars().take(400).collect::<String>() + "…";
     }
     s
 }
 
-/// 官方命令是否因「文件访问被拒/被占用」而失败。这类失败在部分机器上时有时无
-/// （2026-12-01 实机：同一台机器 22:08 应用内的 npm 写入正常，22:38 命令行启动
-/// 的官方安装在创建 profile 锁文件时 EPERM；该应用日志里 09-25 也有 55 次 npm EPERM），
-/// 所以值得隔一会儿重试；其余失败重试没有意义。只识别错误码，不猜来源。
+/// 官方命令是否因「文件访问被拒/被占用」而失败。**必须传完整 stderr**：错误码不一定
+/// 落在摘要里。只识别错误码，不猜来源。
+///
+/// 这个拒绝跟启动方式有关而不是跟时间有关（2026-12-01 实机）：同一个 node.exe、同一条
+/// 官方命令、同一个 package.json.lock——19:54 在已安装应用里执行成功；22:38 与 23:02
+/// 从双击的 cmd 启动调试版执行，跨 24 分钟都被拒。同一上下文里重试多半还是被拒，留
+/// 3 次重试只为排除偶发占用；连续被拒时的出路是换到应用内（托盘菜单）执行。
 fn is_transient_access_error(stderr: &str) -> bool {
     stderr.contains("EPERM") || stderr.contains("EBUSY")
 }
@@ -295,14 +304,18 @@ fn run_logged(c: &mut Command, cap: Duration) -> Result<Outcome, String> {
             }
         }
     }
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
     Ok(Outcome {
         success: status.success(),
-        stderr_tail: tail_of(&String::from_utf8_lossy(&stderr)),
+        // 判定看全文，摘要只负责展示
+        access_refused: !status.success() && is_transient_access_error(&stderr),
+        stderr_tail: summary_of(&stderr),
     })
 }
 
 /// 官方命令：`dsh plugin --profile <name> <add|remove> <pkg>[@<version>]`。
-/// 失败文案带 stderr 尾部摘要；文件访问被拒/被占用时最多重试 3 次、间隔 20 秒。
+/// 失败文案带 stderr 摘要；文件访问被拒/被占用时最多重试 3 次、间隔 20 秒，连续被拒
+/// 则提示改到应用内（托盘菜单）执行。
 fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<(), String> {
     const ATTEMPTS: u32 = 3;
     let mut last = String::new();
@@ -320,7 +333,7 @@ fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<(), St
             "{profile}：dsh plugin {action} {spec} 第 {attempt}/{ATTEMPTS} 次失败：{}",
             if last.is_empty() { "（无 stderr 输出）".to_string() } else { last.clone() }
         ));
-        if !is_transient_access_error(&last) {
+        if !outcome.access_refused {
             return Err(format!("官方命令失败：{}", if last.is_empty() { "见日志" } else { &last }));
         }
         if attempt < ATTEMPTS {
@@ -328,8 +341,9 @@ fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<(), St
         }
     }
     Err(format!(
-        "官方命令连续 {ATTEMPTS} 次因文件访问被拒而失败（{last}）。\
-         这个现象时有时无：可在应用运行时从托盘菜单「电脑操作」里重试，或稍后再试"
+        "官方命令连续 {ATTEMPTS} 次因文件访问被拒而失败（{last}）。\n\
+         这个拒绝与启动方式有关：经命令行或脚本启动时会被拒，在正常启动的应用里执行则有\
+         成功记录。请从开始菜单正常启动 DSH Desktop 后，用托盘菜单「电脑操作」重试"
     ))
 }
 
@@ -715,24 +729,52 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(20), "超时后应及时返回");
     }
 
-    /// 只有「文件访问被拒/被占用」才值得重试：以 stderr 尾部里出现的错误码为准。
+    /// 只有「文件访问被拒/被占用」才值得重试，且**必须看完整 stderr**：2026-12-01 实机
+    /// 只拿末尾 3 行判定，EPERM 在首行没被看到，重试从未触发。
     #[test]
-    fn only_access_errors_are_retried() {
-        assert!(is_transient_access_error(
-            "Error: EPERM: operation not permitted, open 'C:\\x\\package.json.lock'"
-        ));
+    fn only_access_errors_are_retried_and_detection_needs_the_full_text() {
+        let full = "Error: EPERM: operation not permitted, open 'C:\\x\\package.json.lock'\n\
+                    \x20   at Object.writeFileSync (node:fs)\n  errno: -4048,\n  code: 'EPERM',\n\
+                    \x20 syscall: 'open',\n  path: 'C:\\\\x\\\\package.json.lock'\n}\nNode.js v24.19.0\n";
+        assert!(is_transient_access_error(full));
         assert!(is_transient_access_error("npm error code EBUSY\nresource busy"));
         assert!(!is_transient_access_error("npm error code E404\nNot found"));
         assert!(!is_transient_access_error(""));
+        // 摘要以报错行打头，EPERM 字样一眼可见
+        let s = summary_of(full);
+        assert!(s.starts_with("Error: EPERM: operation not permitted"), "{s}");
+        assert!(s.contains("code: 'EPERM'"), "{s}");
     }
 
-    /// 摘要只取末尾几行非空内容并保持原顺序，超长截断。
+    /// 摘要：有报错行取报错行前 3 条；没有则取末尾 3 行并保持原顺序；超长截断。
     #[test]
-    fn tail_keeps_last_lines_in_order() {
-        assert_eq!(tail_of("a\n\nb\n   \nc\n"), "a | b | c");
-        assert_eq!(tail_of("1\n2\n3\n4\n5\n"), "3 | 4 | 5");
-        assert_eq!(tail_of(""), "");
-        assert!(tail_of(&"x".repeat(1000)).chars().count() <= 401);
+    fn summary_prefers_error_lines_then_falls_back_to_the_tail() {
+        assert_eq!(summary_of("a\n\nb\n   \nc\n"), "a | b | c");
+        assert_eq!(summary_of("1\n2\n3\n4\n5\n"), "3 | 4 | 5");
+        assert_eq!(summary_of(""), "");
+        let npm = "npm warn deprecated\nnpm error code EPERM\nnpm error syscall open\nnpm error path C:\\x\nnpm error errno EPERM\n";
+        assert_eq!(summary_of(npm), "npm error code EPERM | npm error syscall open | npm error path C:\\x");
+        assert!(summary_of(&"x".repeat(1000)).chars().count() <= 401);
+    }
+
+    /// 子进程以「访问被拒」失败时，Outcome 要如实标出 access_refused（判定看全文）。
+    #[cfg(windows)]
+    #[test]
+    fn run_logged_flags_an_access_refused_failure() {
+        let Some(_) = runtime::tests::isolated_case("cua_provider::tests::run_logged_flags_an_access_refused_failure", |_| {}) else {
+            return;
+        };
+        let mut c = Command::new("cmd");
+        c.args(["/C", "echo Error: EPERM: operation not permitted, open 'x.lock' 1>&2 & echo } 1>&2 & exit /b 1"]);
+        let o = run_logged(&mut c, Duration::from_secs(20)).unwrap();
+        assert!(!o.success);
+        assert!(o.access_refused, "{:?}", o.stderr_tail);
+        assert!(o.stderr_tail.starts_with("Error: EPERM"), "{:?}", o.stderr_tail);
+        // 普通失败不算访问被拒
+        let mut c = Command::new("cmd");
+        c.args(["/C", "echo no such package 1>&2 & exit /b 1"]);
+        let o = run_logged(&mut c, Duration::from_secs(20)).unwrap();
+        assert!(!o.success && !o.access_refused, "{:?}", o.stderr_tail);
     }
 
     /// 还原文案必须写明后果（上游没发布后端，还原后不可用），不能读起来像「修回去」。

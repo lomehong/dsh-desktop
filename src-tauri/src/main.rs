@@ -684,9 +684,13 @@ fn handle_cli_action(app: &tauri::AppHandle, argv: &[String]) -> bool {
         if let Some(spec) = argv.get(i + 1).filter(|s| !s.starts_with("--")).cloned() {
             let handle = app.clone();
             std::thread::spawn(move || {
-                if let Err(e) = cua_provider::apply(&handle, &spec, true) {
-                    status::fail(&handle, &e);
+                // 结果走应用通知（与托盘入口一致）：失败时服务多半已重启成功，不该把
+                // 加载页标成「服务异常」
+                match cua_provider::apply(&handle, &spec, true) {
+                    Ok(msg) => notifications::present(&handle, "电脑操作", &msg),
+                    Err(e) => notifications::present(&handle, "电脑操作：切换未完成", &e),
                 }
+                tray::rebuild(&handle);
             });
             return true;
         }

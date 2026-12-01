@@ -900,14 +900,18 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             }
             "cua-provider" => {
                 // 按当前状态取反：已切换 → 还原；未切换 → 切到官方 Cua Driver 提供方。
-                // 流程自带任务确认框、服务停启与结果提示。
+                // 流程自带任务确认框与服务停启。结果走应用通知：失败时服务多半已重启
+                // 成功，不能用 status::fail 把加载页标成「服务异常」。
                 let spec = match crate::cua_provider::current_choice() {
                     Some(crate::cua_provider::Provider::CuaDriverNative) => "cua-windows",
                     _ => "cua-driver-native",
                 };
                 let handle = app.clone();
                 std::thread::spawn(move || {
-                    let _ = crate::cua_provider::apply(&handle, spec, true);
+                    match crate::cua_provider::apply(&handle, spec, true) {
+                        Ok(msg) => crate::notifications::present(&handle, "电脑操作", &msg),
+                        Err(e) => crate::notifications::present(&handle, "电脑操作：切换未完成", &e),
+                    }
                     // 菜单标签随切换结果翻转
                     crate::tray::rebuild(&handle);
                 });
