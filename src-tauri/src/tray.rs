@@ -491,8 +491,8 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
     ];
     // Windows 电脑操作提供方（v0.1.94）：上游未发布 cua-windows 的后端，可一键切到官方
     // Cua Driver 提供方。只在有 profile 启用电脑操作组合包时出现；标签随当前状态在
-    // 「切换 / 还原」间翻转。必须在应用的进程里执行——官方安装命令在应用之外启动时，
-    // 部分机器上会被拒写入（2026-12-01 实机，见 cua_provider.rs）。
+    // 「切换 / 还原」间翻转。官方安装命令在应用进程里执行（托盘入口），且应用需以管理员
+    // 身份运行——实机上未提权时应用内写文件会被拒（2026-12-02，见 cua_provider.rs）。
     if let Some(choice) = crate::cua_provider::current_choice() {
         service_items.push(MenuEntry::Item {
             id: "cua-provider",

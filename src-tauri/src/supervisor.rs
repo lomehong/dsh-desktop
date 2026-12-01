@@ -707,7 +707,7 @@ pub fn spawn_dsh(app: &tauri::AppHandle, launch: Launch) -> Result<Running, Stri
             let tail = tail.lock().map(|t| tail_text(&t)).unwrap_or_default();
             return Err(with_tail(
                 &format!(
-                    "服务在 {URL_WAIT_SECS} 秒内未报告监听地址（若期间无任何输出，多见于安全软件拦截服务写入或 profile 数据异常——可将 DSH 数据目录加入安全软件白名单，或将整个 home 目录改名后重启应用以重建）。请查看日志: {}",
+                    "服务在 {URL_WAIT_SECS} 秒内未报告监听地址（若期间无任何输出，多为服务启动时写文件被拒或 profile 数据异常——可先尝试以管理员身份运行应用；仍不行则将整个 home 目录改名后重启应用以重建）。请查看日志: {}",
                     runtime::log_file().display()
                 ),
                 &tail,
@@ -722,10 +722,10 @@ pub fn spawn_dsh(app: &tauri::AppHandle, launch: Launch) -> Result<Running, Stri
                 if let Some(mut f) = runtime::open_log_append() {
                     let _ = writeln!(
                         f,
-                        "[warn] 服务进程已 30 秒无任何输出（进程在但静默）。常见于安全软件拦截文件写入挂起裁决，或 profile 插件超长安装——继续观察"
+                        "[warn] 服务进程已 30 秒无任何输出（进程在但静默）。常见于服务启动时写文件迟迟未完成，或 profile 插件超长安装——继续观察"
                     );
                 }
-                status::set(app, "服务进程暂无输出（若长时间无进展，可能被安全软件拦截，详见日志）…");
+                status::set(app, "服务进程暂无输出（若长时间无进展，详见日志）…");
             }
         }
         match rx.recv_timeout(Duration::from_millis(500)) {

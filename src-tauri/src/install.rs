@@ -303,17 +303,66 @@ pub fn installed_dsh_version() -> Option<String> {
         .map(String::from)
 }
 
+/// npm/pnpm/Node 失败时的用户可见摘要：优先取报错行（含 error / code: / errno /
+/// syscall 的非空行）前 3 条，没有则取末尾 3 行；整体截断到 400 字符。
+///
+/// 此前兜底文案只有「npm 退出码非零（详见日志）」，而真正的错误码就在输出里
+/// （2026-12-02 实机：未提权启动时 npm 写 cache\npm 被拒，界面上看不到 EPERM）。
+/// 也不能只取末尾几行：Node 未捕获异常的要点在首行，末尾只有 path / `}` / 版本号。
+pub(crate) fn failure_summary(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let looks_like_error = |l: &str| {
+        let s = l.to_ascii_lowercase();
+        s.contains("error") || s.contains("code:") || s.contains("errno") || s.contains("syscall")
+    };
+    let mut picked: Vec<&str> = lines.iter().copied().filter(|l| looks_like_error(l)).take(3).collect();
+    if picked.is_empty() {
+        picked = lines.iter().rev().take(3).rev().copied().collect();
+    }
+    let mut s = picked.join(" | ");
+    if s.chars().count() > 400 {
+        s = s.chars().take(400).collect::<String>() + "…";
+    }
+    if s.is_empty() {
+        s = "无输出".to_string();
+    }
+    s
+}
+
+/// 文本里是否出现「文件访问被拒/被占用」的错误码。只识别错误码，不猜来源。
+pub(crate) fn is_access_refused(text: &str) -> bool {
+    text.contains("EPERM") || text.contains("EACCES") || text.contains("EBUSY")
+}
+
+/// npm 失败时的用户可见文案：摘要，外加访问被拒时的提示。
+/// 「提权后写入正常」是 2026-12-02 在一台机器上实测到的（未提权时应用自带 Node 写任何
+/// 路径被拒，提权后官方安装命令成功），拒绝的来源未查明——所以只说「可先尝试」。
+fn npm_failure_text(text: &str) -> String {
+    let summary = failure_summary(text);
+    if is_access_refused(&summary) {
+        format!(
+            "npm 退出码非零：{summary}。应用内写文件被拒时可先尝试以管理员身份运行 DSH Desktop\
+             （拒绝的来源未查明）"
+        )
+    } else {
+        format!("npm 退出码非零：{summary}")
+    }
+}
+
 /// 所有平台使用自带 Node + npm-cli.js，配置与缓存收进应用目录，不回退系统 npm。
 /// PATH 前置便携 node 目录在此集中完成（npm 生命周期脚本靠 PATH 找 node，见
 /// prepend_node_path），调用方不再自行前置。
 ///
 /// v0.1.93 曾在这里加过「写探测 + 影子 Node」：探测到 node.exe 写入被拒，就把 exe 拷到
 /// node-toolchain\ 再用副本跑 npm。v0.1.94 删除。删除时的依据（那个写入拒绝只在诊断
-/// shell 里出现、对应用是死代码）已被 2026-12-01 查到的日志推翻，此处记录事实，不再下结论：
-/// 对应用自带 `node\node.exe` 的写入拒绝（EPERM，errno -4048）时有时无——应用日志 09-25
-/// 有 55 次 npm EPERM（在应用自身的安装流程里），12-01 22:38 在用户双击的 cmd 里建
-/// `profiles\web\package.json.lock` 被拒，而 12-01 20:03 与 22:08 应用内的套件安装、
-/// 升级写探测均正常。来源不明。它起作用的方式是把 exe 换个目录以绕开该限制。
+/// shell 里出现）是错的；后来查实的规律（2026-12-02，按进程写下的文件所有者核对）：
+/// 在用户那台机器上，**未提权**运行的进程里应用自带 `node\node.exe` 写任何路径都被拒
+/// （EPERM，errno -4048），**提权**后正常。普通权限启动一律被拒——应用日志 09-25 的
+/// 55 次 npm EPERM、12-01 22:38/23:02、12-02 06:58；提权运行全部正常——12-01 19:54
+/// 已安装应用的自愈补装、12-02 06:59 官方安装，它们写下的文件所有者都是
+/// BUILTIN\Administrators，且该用户的应用一直以管理员身份运行。来源不明。
+/// 影子 Node 只能让 npm 这一步在普通权限下跑通；服务进程本身（同一个 node.exe）在普通
+/// 权限下照样写不了，所以它从未让普通权限下的应用可用，对提权运行的用户也用不上。
 fn npm_command() -> Result<Command, String> {
     let node = suite_node_exe()?;
     let cli = runtime::portable_npm_cli_js().ok_or("应用自带 npm 不完整，请修复运行环境")?;
@@ -622,7 +671,7 @@ fn npm_install_dsh_once(version: &str, registry: &str) -> Result<(), String> {
                 String::from_utf8_lossy(&o.stderr)
             );
             Err(diagnose_etarget_failure(&text)
-                .unwrap_or_else(|| "npm 退出码非零（详见日志）".into()))
+                .unwrap_or_else(|| npm_failure_text(&text)))
         }
         Err(e) => {
             // spawn 失败此前静默返回：进程根本没起，日志里没有任何痕迹
@@ -954,8 +1003,11 @@ fn probe_profile_write_at(dir: &Path) -> Result<(), String> {
 
 fn probe_blocked_message(path: &Path, why: &str) -> String {
     format!(
-        "profile 配置文件 {} {why}。dsh 启动必须重写该文件，被拦会导致服务无声挂死。\n\
-         处理建议：① 将数据目录 {} 加入安全软件白名单后重启应用；② 或将整个 home 目录改名（如 home.broken-backup）后重启应用重建（会话与凭证可从改名后的备份目录搬回）。\n\
+        "profile 配置文件 {} {why}。dsh 启动必须重写该文件，被拒会导致服务无声挂死。\n\
+         处理建议：① 先尝试以管理员身份运行应用（应用内写文件被拒时，提权后写入正常——\
+         2026-12-02 实机验证的是应用自带 Node 的写入；拒绝的来源未查明）；② 仍被拒时，\
+         将 {} 下的整个 home 目录改名（如 home.broken-backup）后重启应用重建\
+         （会话与凭证可从改名后的备份目录搬回）。\n\
          详情日志: {}",
         path.display(),
         runtime::runtime_root().display(),
@@ -1079,10 +1131,10 @@ pub fn install_profile_plugins(profiles: &[String], why: &str) -> Result<(), Str
                 tee_bytes(&mut log, &o.stderr);
                 if !o.status.success() {
                     let stderr = String::from_utf8_lossy(&o.stderr);
-                    let lines: Vec<&str> = stderr.lines().collect();
-                    let start = lines.len().saturating_sub(5);
-                    let tail = lines[start..].join(" | ");
-                    failures.push(format!("{name}: npm 退出码非零（{tail}）"));
+                    failures.push(format!(
+                        "{name}: {}",
+                        npm_failure_text(&stderr)
+                    ));
                 }
             }
             Err(e) => failures.push(format!("{name}: {e}")),
@@ -3150,6 +3202,20 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         let generic = "npm 退出码非零（详见日志）";
         assert!(diagnose_etarget_failure("npm error code E404").is_none());
         assert!(!is_publish_window_error(generic));
+    }
+
+    /// npm 失败文案必须带出错误码；访问被拒时给出可操作提示，其它失败不乱提示。
+    #[test]
+    fn npm_failure_text_surfaces_the_code_and_hints_only_on_access_refusal() {
+        // 2026-12-02 实机形态：未提权启动时 npm 写 cache\npm 被拒，界面此前只有「详见日志」
+        let eperm = "npm warn Unknown env config\nnpm error code EPERM\nnpm error syscall open\n\
+                     npm error path C:\\x\\cache\\npm\\_cacache\\tmp\\abc\nnpm error errno EPERM\n";
+        let t = npm_failure_text(eperm);
+        assert!(t.contains("EPERM") && t.contains("_cacache"), "{t}");
+        assert!(t.contains("管理员身份运行"), "{t}");
+        let other = npm_failure_text("npm error code E404\nnpm error 404 Not Found");
+        assert!(other.contains("E404") && !other.contains("管理员身份运行"), "{other}");
+        assert_eq!(npm_failure_text(""), "npm 退出码非零：无输出");
     }
 
     #[test]

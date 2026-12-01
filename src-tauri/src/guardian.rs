@@ -359,8 +359,9 @@ pub fn classify_line(line: &str) -> Option<RuleHit> {
             severity: "error",
             diagnosis: "DSH 运行时升级失败：npm 写文件被系统拒绝（EPERM）".into(),
             action: None,
-            advice: "在托盘重试「升级 DSH 运行时」；仍失败时查看运行时日志中 [upgrade] / [npm] 段落，\
-                     里面有 npm 报错的文件路径"
+            advice: "可先尝试以管理员身份运行 DSH Desktop 后在托盘重试（应用内写文件被拒时，提权后\
+                     写入正常——2026-12-02 实机验证；拒绝的来源未查明）；报错的文件路径见运行时\
+                     日志 [upgrade] / [npm] 段落"
                 .into(),
         });
     }

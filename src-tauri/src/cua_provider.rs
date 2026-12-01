@@ -222,7 +222,7 @@ fn pump<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Ve
 }
 
 /// 子进程结果：是否成功、stderr 摘要（进结果文案）、以及完整 stderr 是否属于
-/// 「文件访问被拒/被占用」（判定必须看全文，见 summary_of）。
+/// 「文件访问被拒/被占用」（判定必须看全文，见 install::failure_summary 的说明）。
 #[derive(Debug)]
 struct Outcome {
     success: bool,
@@ -230,36 +230,18 @@ struct Outcome {
     access_refused: bool,
 }
 
-/// 失败摘要：优先取报错行（含 error / code: / errno / syscall 的非空行）前 3 条，没有则
-/// 取末尾 3 行；整体截断到 400 字符。
+/// 失败摘要用 install::failure_summary（优先取报错行）。
 ///
 /// 不能只取末尾几行：Node 未捕获异常的要点在首行（`Error: EPERM: operation not
 /// permitted, open '…'`），末尾只有 `errno/code/syscall/path`、`}` 和版本号。
 /// 2026-12-01 实机因此只看到 `path: … | } | Node.js v24.19.0`，EPERM 字样不在其中。
-fn summary_of(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let looks_like_error = |l: &str| {
-        let s = l.to_ascii_lowercase();
-        s.contains("error") || s.contains("code:") || s.contains("errno") || s.contains("syscall")
-    };
-    let mut picked: Vec<&str> = lines.iter().copied().filter(|l| looks_like_error(l)).take(3).collect();
-    if picked.is_empty() {
-        picked = lines.iter().rev().take(3).rev().copied().collect();
-    }
-    let mut s = picked.join(" | ");
-    if s.chars().count() > 400 {
-        s = s.chars().take(400).collect::<String>() + "…";
-    }
-    s
-}
 
 /// 官方命令是否因「文件访问被拒/被占用」而失败。**必须传完整 stderr**：错误码不一定
 /// 落在摘要里。只识别错误码，不猜来源。
 ///
-/// 这个拒绝跟启动方式有关而不是跟时间有关（2026-12-01 实机）：同一个 node.exe、同一条
-/// 官方命令、同一个 package.json.lock——19:54 在已安装应用里执行成功；22:38 与 23:02
-/// 从双击的 cmd 启动调试版执行，跨 24 分钟都被拒。同一上下文里重试多半还是被拒，留
-/// 3 次重试只为排除偶发占用；连续被拒时的出路是换到应用内（托盘菜单）执行。
+/// 2026-12-02 查实的规律（见 install::npm_command 注释）：在实测的那台机器上，未提权
+/// 运行时应用自带 node.exe 写任何路径都被拒，提权后正常，来源不明。同一上下文里重试
+/// 多半还是被拒，留 3 次重试只为排除偶发占用；连续被拒时的出路是提权后重试。
 fn is_transient_access_error(stderr: &str) -> bool {
     stderr.contains("EPERM") || stderr.contains("EBUSY")
 }
@@ -309,7 +291,7 @@ fn run_logged(c: &mut Command, cap: Duration) -> Result<Outcome, String> {
         success: status.success(),
         // 判定看全文，摘要只负责展示
         access_refused: !status.success() && is_transient_access_error(&stderr),
-        stderr_tail: summary_of(&stderr),
+        stderr_tail: install::failure_summary(&stderr),
     })
 }
 
@@ -342,8 +324,8 @@ fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<(), St
     }
     Err(format!(
         "官方命令连续 {ATTEMPTS} 次因文件访问被拒而失败（{last}）。\n\
-         这个拒绝与启动方式有关：经命令行或脚本启动时会被拒，在正常启动的应用里执行则有\
-         成功记录。请从开始菜单正常启动 DSH Desktop 后，用托盘菜单「电脑操作」重试"
+         应用内的文件写入被系统拒绝。若 DSH Desktop 不是以管理员身份运行的，请提权后\
+         用托盘菜单「电脑操作」重试（实机上未提权时被拒、提权后正常；拒绝的来源未查明）"
     ))
 }
 
@@ -741,7 +723,7 @@ mod tests {
         assert!(!is_transient_access_error("npm error code E404\nNot found"));
         assert!(!is_transient_access_error(""));
         // 摘要以报错行打头，EPERM 字样一眼可见
-        let s = summary_of(full);
+        let s = install::failure_summary(full);
         assert!(s.starts_with("Error: EPERM: operation not permitted"), "{s}");
         assert!(s.contains("code: 'EPERM'"), "{s}");
     }
@@ -749,12 +731,12 @@ mod tests {
     /// 摘要：有报错行取报错行前 3 条；没有则取末尾 3 行并保持原顺序；超长截断。
     #[test]
     fn summary_prefers_error_lines_then_falls_back_to_the_tail() {
-        assert_eq!(summary_of("a\n\nb\n   \nc\n"), "a | b | c");
-        assert_eq!(summary_of("1\n2\n3\n4\n5\n"), "3 | 4 | 5");
-        assert_eq!(summary_of(""), "");
+        assert_eq!(install::failure_summary("a\n\nb\n   \nc\n"), "a | b | c");
+        assert_eq!(install::failure_summary("1\n2\n3\n4\n5\n"), "3 | 4 | 5");
+        assert_eq!(install::failure_summary(""), "无输出");
         let npm = "npm warn deprecated\nnpm error code EPERM\nnpm error syscall open\nnpm error path C:\\x\nnpm error errno EPERM\n";
-        assert_eq!(summary_of(npm), "npm error code EPERM | npm error syscall open | npm error path C:\\x");
-        assert!(summary_of(&"x".repeat(1000)).chars().count() <= 401);
+        assert_eq!(install::failure_summary(npm), "npm error code EPERM | npm error syscall open | npm error path C:\\x");
+        assert!(install::failure_summary(&"x".repeat(1000)).chars().count() <= 401);
     }
 
     /// 子进程以「访问被拒」失败时，Outcome 要如实标出 access_refused（判定看全文）。
