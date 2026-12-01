@@ -33,10 +33,11 @@ use tauri::Manager;
 /// line 620 唯一命中（与 alpha.2 同位）——65s 补丁直接套用。
 /// dsh-app-boot `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表
 /// （lib/index.js:9841/12417）——禁插件救援直接套用。
-/// cua-windows：npm 包仍缺原生 exe（38 文件无 native/bin，alpha.1→alpha.3 三连实证），
-/// 但 JS 客户端已补 hello 握手 + runtimeKey 回验（cua-windows lib/index.js:564/584，
-/// 2026-11-22 记录的客户端协议缺陷已修复）——壳现跨 npm 重装保留自建 exe（stash/
-/// restore），Computer Use 有望首次端到端可用。
+/// cua-windows：npm 包缺原生 exe（38 文件无 native/bin，alpha.1→alpha.3 三连实证），且
+/// 上游从未公开发布过该后端（2026-12-01 查实：打包它的 workflow 运行记录为 0、release
+/// 零附件、官方 Windows 桌面程序停在 0.2.2-rc.5）——该插件在 Windows 上无法靠官方件
+/// 启用。壳的处置见 cua_provider.rs：一键切换到同版本的官方 Cua Driver 提供方
+/// （`--cua-provider`，不自动改 profile）。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
 pub const DSH_VERSION: &str = "0.2.3-alpha.3";
@@ -1191,7 +1192,7 @@ pub fn profile_names() -> Vec<String> {
 /// 构造调用便携 dsh CLI 的 Command（环境与 supervisor::spawn_dsh 的 Portable 分支对齐：
 /// DSH_HOME 指向专属 home、缓存收进自有目录、PATH 前置自带 node、cwd 在 node 目录；
 /// 非 Windows 补 HOME/NODE_PATH 保 ESM 解析）。运行时未就绪返回 None。
-fn dsh_cli_command() -> Option<Command> {
+pub(crate) fn dsh_cli_command() -> Option<Command> {
     let node = runtime::node_exe();
     let bin = runtime::dsh_bin_js();
     if !node.exists() || !bin.exists() {
@@ -1477,13 +1478,17 @@ fn restore_cua_native() {
     }
 }
 
-/// Windows Computer Use 原生后端自检（非阻断）：上游 0.2.3-alpha 的
-/// @deepseek-ai/dsh-cua-windows npm 包缺 `native/bin/win-x64/dsh-cua-windows.exe`
-/// （files 清单声明了 native/bin 但发布流水线未跑 dotnet 构建——2026-11-22 实机
-/// 排查，分析与手工解法见 docs/plans/2026-11-23-official-desktop-followup-analysis.md）。
-/// 缺失时 cua:windows 服务 spawn 即 ENOENT，UI 报「Service cuaAccess is unavailable」。
-/// 实验性预览功能，缺失不阻断启动：日志留证 + 系统通知给出明确指引，等上游 rc
-/// 修复打包后重装运行时即恢复。
+/// Windows 电脑操作后端自检（非阻断）：`@deepseek-ai/dsh-cua-windows` 的后端
+/// `native/bin/win-x64/dsh-cua-windows.exe` 上游从未公开发布（2026-12-01 逐项查实，
+/// 证据见 cua_provider.rs 模块注释）。缺失时 cua:windows 服务 spawn 即 ENOENT，
+/// UI 报「Service cuaAccess is unavailable」。实验性功能，缺失不阻断启动。
+///
+/// v0.1.94 更正：此前的通知与日志指引「装 .NET SDK、克隆上游、dotnet publish」自建，
+/// 并声称壳会缓存/回填自建产物。事实是上游没有任何可下载的官方件（打包它的
+/// workflow 运行记录为 0），回填逻辑也只保留单个 exe（后端是多文件目录，回填后起不来）。
+/// 现在只指向官方件路线——同版本的官方 Cua Driver 提供方，经
+/// `--cua-provider cua-driver-native` 一键切换。已切换的机器、没启用电脑操作组合包的
+/// 机器都不再弹通知（后者只在日志留一行）。
 fn check_cua_native_binary(app: &tauri::AppHandle) {
     if !cfg!(windows) {
         return;
@@ -1499,13 +1504,29 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
     if nested.is_file() || hoisted.is_file() {
         return;
     }
-    let guidance = "Windows Computer Use 暂不可用：上游 npm 包缺原生后端（已确认非本机问题）。应用已在升级运行时前自动缓存、装后自动回填自建的原生后端；若本机从未自建过，手工解法见运行时日志";
+    let switched = crate::cua_provider::any_profile_switched();
+    let in_use = crate::cua_provider::any_profile_targeted();
     if let Some(mut log) = runtime::open_log_append() {
         use std::io::Write;
-        let _ = writeln!(log, "[warn] dsh-cua-windows 原生后端缺失（上游 0.2.3-alpha npm 发布未携带 native/bin）：\n  已查路径：{}\n  已查路径：{}\n  影响：Windows Computer Use 后端 spawn 即 ENOENT（UI 报 Service cuaAccess is unavailable）。\n  手工解法：装 .NET 10 SDK 后克隆上游 monorepo，在 packages/experimental/cua-windows 执行 dotnet publish native/entry/CuaWindows.csproj -c Release -r win-x64 --self-contained true，产物拷入上述 native/bin/win-x64/（2026-11-22 已按此法补齐过一次）。",
-            nested.display(), hoisted.display());
+        let _ = writeln!(
+            log,
+            "[cua] dsh-cua-windows 原生后端缺失（上游未公开发布，npm 包不含 native/bin）：\n  已查路径：{}\n  已查路径：{}\n  影响：Windows 电脑操作的后端 spawn 即 ENOENT（UI 报 Service cuaAccess is unavailable）。\n  处置：{}",
+            nested.display(),
+            hoisted.display(),
+            if switched {
+                "已切换到官方 Cua Driver 提供方（--cua-provider cua-driver-native），属预期状态"
+            } else {
+                "可切换到同版本的官方 Cua Driver 提供方：完全退出应用后运行 dsh-desktop.exe --cua-provider cua-driver-native"
+            }
+        );
     }
-    crate::notifications::present(app, "Computer Use", guidance);
+    if switched || !in_use {
+        return;
+    }
+    let guidance = "Windows 电脑操作暂不可用：上游尚未发布 cua-windows 的原生后端（npm 包不含该 exe），非本机问题。\
+                    可改用同版本的官方 Cua Driver 提供方（实验性，无需编译）：完全退出 DSH Desktop 后，\
+                    在命令行运行 dsh-desktop.exe --cua-provider cua-driver-native。详见运行时日志";
+    crate::notifications::present(app, "电脑操作", guidance);
 }
 
 /// 救援：禁用第三方插件（零依赖自愈，对照官方 desktop 的 fatal-recovery「禁用全部插件」）。
@@ -1674,6 +1695,8 @@ pub fn upgrade_dsh(app: &tauri::AppHandle) -> Result<String, String> {
     }
     status::set(app, &format!("正在安装 DSH 运行时 v{target}…"));
     npm_install_dsh(&target)?;
+    // 已切换到官方 Cua Driver 提供方的 profile：插件版本随运行时对齐（尽力而为，不阻断）
+    crate::cua_provider::repin_after_upgrade(&target);
     let from = installed.unwrap_or_else(|| "无".into());
     Ok(format!("DSH 运行时已升级到 v{target}（原 {from}）"))
 }
@@ -2717,7 +2740,7 @@ console.log('[数字分身] web profile 已就绪，自有宿主依赖链接：'
 
 /// 只检查自带 pnpm 的实体、命令包装器与固定版本；缺失时用自带 npm 安装并复检。
 /// 不把系统 PATH 上的 pnpm 当作就绪，不依赖 corepack 临时补装。
-fn ensure_pnpm_available() -> Result<(), String> {
+pub(crate) fn ensure_pnpm_available() -> Result<(), String> {
     let node = suite_node_exe()?;
     let modules = if cfg!(windows) { "node_modules" } else { "lib/node_modules" };
     let cli = active_root().join("node").join(modules).join("pnpm/bin/pnpm.cjs");

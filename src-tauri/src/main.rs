@@ -5,6 +5,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod about;
+mod cua_provider;
 mod diagnostics;
 mod events;
 mod guardian;
@@ -94,6 +95,16 @@ fn quit_after_secs() -> Option<u64> {
 /// 解析 `--upgrade-dsh`（CI/脚本用：检查并升级 DSH 后退出，不启动服务）。
 fn upgrade_dsh_flag() -> bool {
     std::env::args().any(|a| a == "--upgrade-dsh")
+}
+
+/// 解析 `--cua-provider <cua-driver-native|cua-windows>`（脚本用：切换 Windows 电脑操作
+/// 提供方后退出，不启动服务）。无实例在跑时才走冷启动分支；应用运行中的二次启动由
+/// 单实例转发进 handle_cli_action。
+fn cua_provider_arg() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let idx = args.iter().position(|a| a == "--cua-provider")?;
+    let value = args.get(idx + 1)?;
+    (!value.starts_with("--")).then(|| value.clone())
 }
 
 #[tauri::command]
@@ -662,6 +673,18 @@ fn clear_notifications(window: tauri::WebviewWindow) {
 /// 返回 true 表示 argv 命中了动作参数（调用方据此跳过默认的「聚焦窗口」逻辑——动作本身
 /// 已含正确的窗口行为）。
 fn handle_cli_action(app: &tauri::AppHandle, argv: &[String]) -> bool {
+    // 带值参数单独取出（下面的循环按单参数匹配）：应用运行中的切换要先停服务再改 profile
+    if let Some(i) = argv.iter().position(|a| a == "--cua-provider") {
+        if let Some(spec) = argv.get(i + 1).filter(|s| !s.starts_with("--")).cloned() {
+            let handle = app.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = cua_provider::apply(&handle, &spec, true) {
+                    status::fail(&handle, &e);
+                }
+            });
+            return true;
+        }
+    }
     let mut handled = false;
     for a in argv {
         let matched = match a.as_str() {
@@ -826,6 +849,27 @@ fn main() {
                     let _ = settings::warm_settings_window(&h);
                     let _ = about::warm_about_window(&h);
                 });
+            }
+            // 脚本用：--cua-provider <…> 切换 Windows 电脑操作提供方后直接退出（不启动服务）。
+            // 必须排在下面的冷启动动作转发之前：否则启动序列会在切换途中拉起服务，
+            // 官方安装命令就得在运行中的服务底下改 profile 依赖。
+            if let Some(spec) = cua_provider_arg() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    supervisor::cleanup_stale_orphan();
+                    let code = match cua_provider::apply(&handle, &spec, false) {
+                        Ok(msg) => {
+                            println!("[cua-provider] {msg}");
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("[cua-provider] 失败：{e}");
+                            1
+                        }
+                    };
+                    handle.exit(code);
+                });
+                return Ok(());
             }
             // 冷启动动作参数（JumpList 任务在无实例时点击 = 冷启动带参）：延后到线程执行，
             // 让 setup 先完成、加载页先起来
