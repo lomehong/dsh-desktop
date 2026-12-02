@@ -781,10 +781,11 @@ fn resolve_launch(app: &tauri::AppHandle) -> Result<Launch, String> {
     // 每轮重新检查，不能让缓存掩盖运行时在安装/卸载后发生的变化。
     match runtime::bootstrap_runtime() {
         Ok(launch) => {
-            // 运行时完好的常规启动也走这里：每轮启动服务前把已切换 profile 的 cua 托管块
-            // 对齐到当前写法（自愈路径由 install_runtime_inner 自己调）。只读一个 13KB 的
-            // 覆盖层文件、块已是现状就不写盘。
-            crate::cua_provider::refresh_managed_blocks();
+            // 运行时完好的常规启动也走这里：每轮启动服务前跑电脑操作自检（自愈路径由
+            // install_runtime_inner 自己调）——把已切换 profile 的托管块对齐到当前写法 / 重指向
+            // helper，用户在插件页改过的开关原样保留。只读覆盖层文件、已是现状就不写盘；
+            // 有改动或需要用户知道的事才发一次应用通知。
+            crate::cua_provider::refresh_and_notify(app);
             *state.launch.lock().unwrap() = Some(launch);
             Ok(launch)
         }
@@ -807,11 +808,21 @@ fn resolve_launch(app: &tauri::AppHandle) -> Result<Launch, String> {
 /// `restarting` 闸锁已升级为排队语义的 FlowGate（见 FlowGate 文档）：acquire 阻塞
 /// 排队，流程原子性不变式与死锁面评估移至该处。
 
+/// 官方 Windows 后端的共享服务没起来的提示：每个进程只弹一次（同 refresh_managed_blocks）。
+static CUA_SERVICE_NOTIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 完整启动序列（锁内主体，须持 `restarting` 闸锁调用）：自举 → spawn → URL 解析 →
 /// HTTP 就绪 → 放行导航 → 进 Harness UI。
 fn start_service_locked(app: &tauri::AppHandle) -> Result<(), String> {
     let state: tauri::State<AppState> = app.state();
     let launch = resolve_launch(app)?;
+    // 官方 Windows 后端的共享桌面服务：本应用提权运行时由壳托管启动，且必须先于服务就位
+    // ——官方启动器发现管道不在就会经 Explorer 拉一个未提权的，提权的 dsh 服务连不上它
+    // （见 cua_shared_service 模块文档）。没起来只提示一次、不阻断服务启动。
+    let notes = crate::cua_shared_service::sync();
+    if !notes.is_empty() && !CUA_SERVICE_NOTIFIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::notifications::present(app, "电脑操作", &notes.join("\n"));
+    }
     // 运行时完整性校验（对照官方 desktop-runtime.json 的启动校验）：清单在
     // 安装完成时写入，这里比对关键文件的 size+sha256。**不阻断启动**——文件
     // 缺失本来就由 ready_root 拦住；这里的作用是给「装着装着被截断 / 杀毒软件
@@ -1163,6 +1174,12 @@ pub fn restart_by_mode(app: &tauri::AppHandle) {
 pub fn watch_child(app: &tauri::AppHandle) {
     loop {
         std::thread::sleep(Duration::from_secs(3));
+        // 官方 Windows 后端的共享桌面服务意外退出时重拉（没在托管时是空转）；连续没起来
+        // 只提示一次（同 start_service_locked）
+        let notes = crate::cua_shared_service::keep();
+        if !notes.is_empty() && !CUA_SERVICE_NOTIFIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            crate::notifications::present(app, "电脑操作", &notes.join("\n"));
+        }
         let state: tauri::State<AppState> = app.state();
         if state.restarting.is_held() {
             continue;

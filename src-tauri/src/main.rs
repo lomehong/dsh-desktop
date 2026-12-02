@@ -6,6 +6,7 @@
 
 mod about;
 mod cua_provider;
+mod cua_shared_service;
 mod diagnostics;
 mod events;
 mod guardian;
@@ -97,9 +98,9 @@ fn upgrade_dsh_flag() -> bool {
     std::env::args().any(|a| a == "--upgrade-dsh")
 }
 
-/// 解析 `--cua-provider <cua-driver-native|cua-windows>`（脚本用：切换 Windows 电脑操作
-/// 提供方后退出，不启动服务）。无实例在跑时才走冷启动分支；应用运行中的二次启动由
-/// 单实例转发进 handle_cli_action。
+/// 解析 `--cua-provider <cua-driver-native|cua-windows|upstream-default>`（脚本用：切换
+/// Windows 电脑操作提供方后退出，不启动服务；取值含义见 cua_provider.rs）。无实例在跑时
+/// 才走冷启动分支；应用运行中的二次启动由单实例转发进 handle_cli_action。
 fn cua_provider_arg() -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
     let idx = args.iter().position(|a| a == "--cua-provider")?;
@@ -982,6 +983,9 @@ fn main() {
                 }
                 // 反代收尾：本地回环监听关闭（尽力而为——进程退出本身也会终结它）
                 supervisor::stop_proxy(app);
+                // 官方 Windows 后端的共享桌面服务（壳托管时）：进程在 kill-on-close 作业里，
+                // 壳退出内核会连带收走；这里显式收掉并回收，不留到内核兜底
+                cua_shared_service::stop_all();
                 // 青鸟：有界 flush 队列（默认走完 2 次尝试 + 落盘兜底）
                 qingniao_bridge::close();
                 // 命令行冷启动模式：把真实退出码交给调用方（收尾已全部做完）

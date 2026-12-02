@@ -1,4 +1,4 @@
-//! Windows 电脑操作提供方切换（v0.1.94，2026-12-01）。
+//! Windows 电脑操作提供方切换（v0.1.94，2026-12-01；12-02 增加官方 Windows 后端模式）。
 //!
 //! 背景：cua 组合包在 Windows 上启用的原生提供方 `@deepseek-ai/dsh-cua-windows` 需要
 //! `dsh-cua-windows.exe`，而上游从未公开发布过它（2026-12-01 逐项查实）：
@@ -7,31 +7,47 @@
 //!  - 打包该 ZIP 的 workflow（`cua-helper-package-windows.yml`）只产出保留 14 天的 GitHub
 //!    Actions 构建产物，不进 npm / release / CDN，且运行记录为 0；
 //!  - GitHub release 全部零附件；官方 Windows 桌面程序停在 0.2.2-rc.5，早于该包出现。
-//! 插件页因此恒为「异常」（后端 ENOENT，`cuaAccess` 服务不可用）。
+//! 开关一打开，插件页就恒为「异常」（后端 ENOENT）；组合包的「系统权限 / 管理可访问的应用」
+//! 两个面板恒报 `Service "cuaAccess" is unavailable`——`cuaAccess` 只由平台助手
+//! （cua-windows / cua-macos）创建，别的提供方没有。
 //!
-//! 官方另有与 dsh 同版本、同一发布者的提供方
-//! `@deepseek-ai/dsh-experimental-computer-use-cua-driver-native`：依赖
-//! `@trycua/cua-driver@0.28.0`，Windows 二进制来自官方 npm 包
-//! `@trycua/cua-driver-win32-x64-msvc@0.28.0`（预编译）。2026-12-01 本机隔离实测：壳自带
-//! Node 24.19.0 下加载 60ms、列出 56 个工具、在屏窗口 15 项、单窗口截图 649KB。
+//! 两条官方路（2026-12-02 用户选定第 2 条；第 1 条保留为可选）：
 //!
-//! 电脑操作提供方的注册是独占的：启用它必须停用 `cua-windows`。本模块只做「用官方件
-//! 切换」——不编译、不自行分发二进制、不改上游包：插件经官方命令
-//! `dsh plugin --profile <name> add|remove <pkg>@<dsh 版本>` 安装；组合经 profile 自己的
-//! 覆盖层 `cordis.patch.yml` 调整，与用户手改等效，只是机器代劳并留备份。入口是命令行
-//! `--cua-provider <cua-driver-native|cua-windows>`，不自动改任何 profile。
+//! 1. **官方 Cua Driver 提供方** `--cua-provider cua-driver-native`：与 dsh 同版本、同一
+//!    发布者的 `@deepseek-ai/dsh-experimental-computer-use-cua-driver-native`，依赖
+//!    `@trycua/cua-driver@0.28.0`，Windows 二进制来自官方 npm 包
+//!    `@trycua/cua-driver-win32-x64-msvc@0.28.0`（预编译）。电脑操作提供方的注册是独占的：
+//!    启用它必须停用 `cua-windows`，并停用只认 `cuaAccess` 的共享权限界面（id `ui-cua`）。
+//! 2. **官方 Windows 后端 + 本机 helper** `--cua-provider cua-windows`：上游包 README
+//!    「Setup」的第 3 条路——「源码检出 + .NET 10 SDK」。壳按与运行时同版本的官方 tag
+//!    （`dsh-v<版本>`）稀疏克隆官方仓库的 `packages/experimental/cua-windows`，用官方包
+//!    `scripts.build:native:x64` 的同一条命令（`dotnet publish … --runtime win-x64
+//!    --self-contained true -p:EnableWindowsTargeting=true`）产出 helper，整目录放进
+//!    `<运行时根>\cache\cua-helper\<dsh 版本>\win-x64\`，再经官方 `helperPath` 配置接入：
+//!    覆盖层里给 `cua-windows` 条目加 `config.helperPath`。注意官方 include 插件对补丁
+//!    条目是整键覆盖（`config` 不深合并），所以托管块把组合包给该条目的 `config` 子树
+//!    （`agentPreset` 等）原样带上、只多一个 `helperPath`（见 helper_spec）。cua-windows、
+//!    ui-cua 两个条目保持启用，插件页的两个面板随之可用。上游没改一行，产物也不是壳自造的
+//!    ——是官方源码、官方命令、在本机产出的官方件（未签名，与上游 CI 产物同样未签名）。
 //!
-//! 切换时还要停用组合包里的「共享权限界面」条目（id `ui-cua`，`@deepseek-ai/dsh-cua` 的
-//! 客户端）。2026-12-02 读源码查实：它在浏览器端无条件挂载「系统权限 / 管理可访问的应用」
-//! 两个面板，面板只调用 `cuaAccess` 服务；该服务由 `installCuaAccess` 创建，只有平台助手
-//! （cua-windows / cua-macos）会调它。Cua Driver 提供方的官方「最小配置」只有
-//! `dsh-computer-use` 和它自己，不含这个条目——不停用它，插件页就恒报
-//! `Service "cuaAccess" is unavailable`（切换当天真机即如此）。停用后组合包页面只剩
-//! 组件列表，不再有报错；还原时整块移除，该条目回到组合包默认（启用）。
+//! 本模块不做的事：不改上游代码、不替换上游包里的任何文件、不自动改任何 profile——入口是
+//! 托盘菜单与命令行 `--cua-provider <cua-driver-native|cua-windows|upstream-default>`。
+//! 组合经 profile 自己的覆盖层 `cordis.patch.yml` 调整（带注释标记的托管块），与用户手改
+//! 等效，只是机器代劳并留备份。
+//!
+//! 插件页的开关会原位改写覆盖层里的 `disabled`（dsh-plugin-manager `writePluginEnabled`：
+//! `parseDocument` + `setIn`，注释保留）。启动自检因此**不得**按标准块把 `disabled` 改回去
+//! ——2026-12-02 用户手动打开两个条目后被悄悄撤销，即如此。自检只对齐条目结构，用户改过的
+//! 开关原样保留并告知后果。
+//!
+//! 托盘只给两条官方路线（未托管时都列；已走一条时只给另一条；helper 不在位时补「重建」）。
+//! `upstream-default` 只留命令行：它通向一个已知不可用的状态，等上游随 npm 包发布后端后
+//! 再考虑放进托盘。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::{install, runtime, status, supervisor};
@@ -42,11 +58,18 @@ const NATIVE_PLUGIN: &str = "@deepseek-ai/dsh-experimental-computer-use-cua-driv
 /// cua 组合包：`dsh.profile.bundles` 里选了它的 profile 才涉及切换。
 const CUA_BUNDLE: &str = "@deepseek-ai/dsh-cua-bundle";
 /// 组合包内的共享权限界面（`@deepseek-ai/dsh-cua` 的客户端）：面板只认平台助手创建的
-/// `cuaAccess` 服务，Cua Driver 提供方下恒报错，切换时一并停用。
+/// `cuaAccess` 服务，Cua Driver 提供方下恒报错，切换到它时一并停用。
 const SHARED_UI_PLUGIN: &str = "@deepseek-ai/dsh-cua";
 /// 该条目 id 的已知值。补丁按 id 匹配，上游改名后要对得上，所以实际值从已安装组合包的
 /// patch 里读（见 shared_ui_entry_id），读不到才退回这个值。
 const SHARED_UI_ENTRY: &str = "ui-cua";
+/// 组合包的 Windows 后端条目（helper 模式给它的 config 加 helperPath，其余 config 原样带上）。
+const WINDOWS_PLUGIN: &str = "@deepseek-ai/dsh-cua-windows";
+/// 上游源码仓库与 helper 所在包：helper 只从这里、按与运行时同版本的 tag 取源。
+const UPSTREAM_REPO: &str = "https://github.com/deepseek-ai/deepseek-harness.git";
+const UPSTREAM_PACKAGE: &str = "packages/experimental/cua-windows";
+/// helper 主程序（官方包 `build:native:x64` 的产物名）。
+const HELPER_EXE: &str = "dsh-cua-windows.exe";
 /// 改动前备份的 profile 文件（存在才备）。
 const BACKUP_FILES: [&str; 4] = [
     "package.json",
@@ -60,13 +83,15 @@ const BEGIN: &str =
     "# >>> dsh-desktop: windows-computer-use begin（本段由 --cua-provider 管理，勿手改）>>>";
 const END: &str = "# <<< dsh-desktop: windows-computer-use end <<<";
 
-/// 可切换的电脑操作提供方。
+/// 可切换的电脑操作提供方（命令行 `--cua-provider` 的取值）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Provider {
-    /// 官方 Cua Driver 原生 SDK 提供方（启用它，停用 cua-windows）。
+    /// 官方 Cua Driver 原生 SDK 提供方（启用它，停用 cua-windows 与共享权限界面）。
     CuaDriverNative,
-    /// 还原为组合包默认的 cua-windows（上游尚未发布其后端，插件页仍会显示异常）。
+    /// 官方 Windows 后端 cua-windows + 本机构建的官方 helper（`helperPath`）。
     CuaWindows,
+    /// 撤掉壳的托管，回到组合包默认的 cua-windows——不配 helper，上游未发布后端，会报错。
+    UpstreamDefault,
 }
 
 impl Provider {
@@ -74,9 +99,29 @@ impl Provider {
         match spec {
             "cua-driver-native" => Some(Self::CuaDriverNative),
             "cua-windows" => Some(Self::CuaWindows),
+            "upstream-default" => Some(Self::UpstreamDefault),
             _ => None,
         }
     }
+}
+
+/// 一个 profile 的覆盖层相对电脑操作的状态。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OverlayMode {
+    /// 没有托管块，也没引用官方 Cua Driver 插件：组合包默认的 cua-windows。
+    Default,
+    /// 托管块：官方 Cua Driver 提供方（停用 cua-windows 与共享权限界面，插入提供方）。
+    Driver,
+    /// 托管块：官方 Windows 后端 + `helperPath`（两个条目保持启用）。
+    Helper,
+    /// 没有托管块但引用了官方 Cua Driver 插件（非本命令写入）——只读不写。
+    Unmanaged,
+}
+
+/// 一次切换要做的事：目标提供方，以及 helper 模式下已就位的 helper（连同条目配置）。
+struct Plan {
+    provider: Provider,
+    helper: Option<HelperSpec>,
 }
 
 /* ── 覆盖层托管块（纯函数，便于单测） ── */
@@ -96,15 +141,39 @@ fn block_range(text: &str) -> Option<(usize, usize)> {
     Some((begin, end + END.len()))
 }
 
+/// 两个标记之间的块正文（不含标记，也不含紧跟 BEGIN 的那个换行）。解析、与标准块比较
+/// 都用这个形态：标准块自身以条目起头、以换行结尾。
+fn block_body(text: &str) -> Option<&str> {
+    let (begin, end) = block_range(text)?;
+    let body = &text[begin + BEGIN.len()..end - END.len()];
+    Some(body.strip_prefix("\r\n").or_else(|| body.strip_prefix('\n')).unwrap_or(body))
+}
+
 /// 文件里是否已有托管块（按注释标记识别）。
-pub(crate) fn has_block(text: &str) -> bool {
+#[cfg(test)]
+fn has_block(text: &str) -> bool {
     block_range(text).is_some()
 }
 
-/// 托管块是否停用了共享权限界面（首版切换写入的旧块没有这一行）。连引号一起找：
-/// 这个包名是 cua-windows / cua-macos 包名的前缀。
-fn block_disables_shared_ui(text: &str) -> bool {
-    block_range(text).is_some_and(|(b, e)| text[b..e].contains(&format!("'{SHARED_UI_PLUGIN}'")))
+/// 带托管标记的块属于哪种模式。插件页的开关只改 `disabled`，不影响判断。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ManagedKind {
+    /// 含官方 Cua Driver 插件名。
+    Driver,
+    /// 含 `helperPath:`。
+    Helper,
+    /// 两者都没有（被手改过）：拿不准，自动场合不动它。
+    Other,
+}
+
+fn managed_kind(body: &str) -> ManagedKind {
+    if body.contains(NATIVE_PLUGIN) {
+        ManagedKind::Driver
+    } else if body.contains("helperPath:") {
+        ManagedKind::Helper
+    } else {
+        ManagedKind::Other
+    }
 }
 
 /// 文件里是否已经引用了官方 Cua Driver 插件——不论是不是本命令写入的。
@@ -112,6 +181,19 @@ fn block_disables_shared_ui(text: &str) -> bool {
 /// 此时再插入一份同 id 条目会让 dsh 加载器因 id 冲突拒绝整层覆盖。
 fn references_native_plugin(text: &str) -> bool {
     text.contains(NATIVE_PLUGIN)
+}
+
+fn overlay_mode(text: &str) -> OverlayMode {
+    match block_body(text).map(managed_kind) {
+        Some(ManagedKind::Driver) => OverlayMode::Driver,
+        Some(ManagedKind::Helper) => OverlayMode::Helper,
+        Some(ManagedKind::Other) | None if references_native_plugin(text) => OverlayMode::Unmanaged,
+        Some(ManagedKind::Other) | None => OverlayMode::Default,
+    }
+}
+
+fn unquote(s: &str) -> &str {
+    s.trim().trim_matches(|c| c == '\'' || c == '"')
 }
 
 /// 已安装组合包自己的 patch（`<dsh>/node_modules/@deepseek-ai/dsh-cua-bundle/cordis.patch.yml`）。
@@ -129,9 +211,6 @@ fn installed_bundle_patch() -> Option<String> {
 /// （条目内 `id` 与 `name` 缩进相同，或 `id` 作为首键多出 `- ` 的两格）。找不到是 None——
 /// 自动执行的场合据此不动现有块（包名只是别的条目的前缀时也算找不到）。
 fn find_shared_ui_entry_id(bundle_patch: &str) -> Option<&str> {
-    fn unquote(s: &str) -> &str {
-        s.trim().trim_matches(|c| c == '\'' || c == '"')
-    }
     let mut last_id: Option<(usize, &str)> = None;
     for line in bundle_patch.lines() {
         let indent = line.len() - line.trim_start().len();
@@ -161,30 +240,261 @@ pub(crate) fn shared_ui_entry_id(bundle_patch: &str) -> &str {
     find_shared_ui_entry_id(bundle_patch).unwrap_or(SHARED_UI_ENTRY)
 }
 
-/// 托管块正文（不含首尾标记）：停用 cua-windows、停用共享权限界面、插入官方提供方。
-fn managed_block(nl: &str, shared_ui_id: &str) -> String {
+/// YAML 单引号标量（官方覆盖层自己的写法）：反斜杠原样，单引号写成两个。
+fn yaml_single_quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Cua Driver 托管块正文（不含首尾标记）：停用 cua-windows、停用共享权限界面、插入官方提供方。
+fn driver_block(nl: &str, shared_ui_id: &str) -> String {
     format!(
-        "- id: cua-windows{nl}  name: '@deepseek-ai/dsh-cua-windows'{nl}  disabled: true{nl}\
+        "- id: cua-windows{nl}  name: '{WINDOWS_PLUGIN}'{nl}  disabled: true{nl}\
          - id: {shared_ui_id}{nl}  name: '{SHARED_UI_PLUGIN}'{nl}  disabled: true{nl}\
          - insert:{nl}    - id: cua-driver-native{nl}      name: '{NATIVE_PLUGIN}'{nl}"
     )
 }
 
-/// 追加托管块；已有标记则原位替换；已被引用但无标记（非本命令写入）则原样返回。
-/// 文件其余内容逐字节不动。`shared_ui_id` 见 shared_ui_entry_id。
-pub(crate) fn upsert_block(text: &str, shared_ui_id: &str) -> String {
+/// 写 helper 托管块所需的输入：helper 路径，加上 cua-windows 条目的 id 与组合包给它的
+/// `config` 子行（见 helper_spec）。
+struct HelperSpec {
+    helper: PathBuf,
+    id: String,
+    /// `  config:` 之下的子行（不含换行，第一层缩进 4 格），不含 helperPath。
+    config: Vec<String>,
+}
+
+/// helper 托管块正文（不含首尾标记）：给组合包的 cua-windows 条目加 `config.helperPath`
+/// （官方包 README「Setup」的接法，`helperPath` 须为绝对路径），不停用任何条目。
+/// 官方 include 插件（`@deepseek-ai/cordis-plugin-include`）对补丁条目是**整键覆盖**：
+/// `target[key] = value`，不深合并——块里写了 `config:` 就整个替换组合包那条的 `config`。
+/// 所以组合包自己的 `agentPreset` 等（由 dsh-agent-preset 消费的加载器级配置）必须原样带上，
+/// 只多一个 `helperPath`。ui-cua 保持组合包默认的启用——cua-windows 起来后 `cuaAccess`
+/// 可用，面板不再报错。
+fn helper_block(nl: &str, spec: &HelperSpec) -> String {
+    let mut out = format!("- id: {}{nl}  name: '{WINDOWS_PLUGIN}'{nl}  config:{nl}", spec.id);
+    for line in &spec.config {
+        out.push_str(line);
+        out.push_str(nl);
+    }
+    out.push_str(&format!("    helperPath: {}{nl}", yaml_single_quoted(&spec.helper.to_string_lossy())));
+    out
+}
+
+/// 在 patch 文本里按包名找一个条目（顶层，或像组合包那样嵌在 `- insert:` 下），返回它的
+/// id 与 `config:` 之下的子行：内容原样（不含换行），缩进归一成顶层条目的写法（`config`
+/// 在 2 格，其下第一层在 4 格）。条目没有 config 时子行为空；config 第一层的 `helperPath`
+/// 不算（已是 helper 块的文本里，那正是要重写的键）。
+/// 每个 `- ` 行都当候选条目（范围到下一行缩进不大于它的非空行为止），包名相符的取缩进最浅
+/// 的一个——真正的条目在 insert 列表的顶层，别的条目 config 里同名的嵌套列表项只会更深。
+/// 找不到该包的条目是 None。拿不准是 Err，调用方据此不写：条目没有 id（补丁按 id 找
+/// 目标），或 `config` 写成行内流式（`config: { … }`，拆不开，照搬等于整个替换）。
+fn entry_config_lines(text: &str, plugin: &str) -> Result<Option<(String, Vec<String>)>, String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent_of = |l: &str| l.len() - l.trim_start().len();
+    // (缩进, id, config 子树)；config 为 Err 表示行内写法
+    let mut found: Option<(usize, Option<String>, Result<Vec<String>, String>)> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        if !(t == "-" || t.starts_with("- ")) {
+            i += 1;
+            continue;
+        }
+        let r = indent_of(lines[i]);
+        // 条目范围：到下一行缩进不大于首行的非空行为止（嵌套的条目各自再当候选）
+        let mut end = i + 1;
+        while end < lines.len() && (lines[end].trim().is_empty() || indent_of(lines[end]) > r) {
+            end += 1;
+        }
+        // 直接键（缩进 r+2；首行 `- ` 之后视作同缩进）：(行号, 内容)
+        let mut keys: Vec<(usize, &str)> = Vec::new();
+        if t != "-" {
+            let first = t["- ".len()..].trim_start();
+            if !first.is_empty() {
+                keys.push((i, first));
+            }
+        }
+        for (n, l) in lines.iter().enumerate().take(end).skip(i + 1) {
+            if !l.trim().is_empty() && indent_of(l) == r + 2 {
+                keys.push((n, l.trim_start()));
+            }
+        }
+        let value_of = |key: &str| {
+            keys.iter()
+                .find_map(|(_, c)| c.split_once(':').filter(|(k, _)| k.trim() == key))
+                .map(|(_, v)| v.trim())
+        };
+        if value_of("name").map(unquote) != Some(plugin) {
+            i += 1;
+            continue;
+        }
+        let id = value_of("id").map(unquote).filter(|v| !v.is_empty()).map(str::to_owned);
+        let mut config = Ok(Vec::new());
+        if let Some(at) = keys.iter().position(|(_, c)| c.starts_with("config:")) {
+            let (line, c) = keys[at];
+            let inline = c["config:".len()..].trim();
+            if inline.is_empty() || matches!(inline, "{}" | "{ }" | "~" | "null") {
+                // config 子树：`config:` 行之后、下一个直接键之前、缩进大于 r+2 的行
+                let next_key = keys.get(at + 1).map_or(end, |(p, _)| *p);
+                for l in lines[line + 1..next_key].iter().filter(|l| !l.trim().is_empty()) {
+                    let ind = indent_of(l);
+                    let t = l.trim_start();
+                    if ind == r + 4 && t.split_once(':').is_some_and(|(k, _)| k.trim() == "helperPath") {
+                        continue;
+                    }
+                    config.as_mut().unwrap().push(format!("{}{t}", " ".repeat(ind - (r + 2) + 2)));
+                }
+            } else {
+                config = Err(format!("组合包里 {plugin} 的 config 是行内写法，拆不开；为了不丢配置没有改动"));
+            }
+        }
+        if found.as_ref().is_none_or(|(depth, _, _)| r < *depth) {
+            found = Some((r, id, config));
+        }
+        i += 1;
+    }
+    let (_, id, config) = match found {
+        Some(found) => found,
+        None => return Ok(None),
+    };
+    let id = id.ok_or_else(|| format!("组合包里 {plugin} 的条目没有 id，补丁无法按 id 找到它"))?;
+    Ok(Some((id, config?)))
+}
+
+/// 组装 helper 托管块的输入。条目 id 与 `config` 子行以**已安装组合包**为准——升级后组合包
+/// 可能改过它们；读不到时退用现有 helper 块（`existing`，块正文）里的。两处都拿不准就 Err，
+/// 调用方什么都不写：块里的 `config` 会整个替换组合包那条的，少了 `agentPreset` 之类就是
+/// 悄悄改掉上游的加载配置。
+fn helper_spec(helper: PathBuf, existing: Option<&str>) -> Result<HelperSpec, String> {
+    let from_bundle = installed_bundle_patch()
+        .map(|p| entry_config_lines(&p, WINDOWS_PLUGIN))
+        .transpose()?
+        .flatten();
+    let (id, config) = match from_bundle {
+        Some(found) => found,
+        None => match existing {
+            Some(body) => entry_config_lines(body, WINDOWS_PLUGIN)?.ok_or_else(|| MISSING_ENTRY_CONFIG.to_string())?,
+            None => return Err(MISSING_ENTRY_CONFIG.to_string()),
+        },
+    };
+    Ok(HelperSpec { helper, id, config })
+}
+
+const MISSING_ENTRY_CONFIG: &str = "读不到已安装 cua 组合包里 dsh-cua-windows 的条目配置，拿不准它的 id 与 config；为了不丢掉组合包的配置没有改动";
+
+/// profile 现有 helper 托管块的正文；不是 helper 模式是 None。
+fn existing_helper_body(name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml")).ok()?;
+    (overlay_mode(&text) == OverlayMode::Helper).then(|| block_body(&text).unwrap_or_default().to_owned())
+}
+
+/// helper 块里的 `helperPath`（去掉 YAML 引号）；没有是 None。
+fn block_helper_path(body: &str) -> Option<PathBuf> {
+    let line = body.lines().find(|l| l.trim_start().starts_with("helperPath:"))?;
+    let v = line.trim_start().strip_prefix("helperPath:")?.trim();
+    let inner = if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') { &v[1..v.len() - 1] } else { v };
+    Some(PathBuf::from(inner.replace("''", "'")))
+}
+
+/// 块里顶层覆盖条目（行首 `- id: x`）的 `disabled:` 字面值。嵌套条目（`- insert:` 下的）
+/// 不算：插件页的开关只改顶层条目。
+fn top_level_disabled(block: &str) -> Vec<(String, Option<bool>)> {
+    let mut rows: Vec<(String, Option<bool>)> = Vec::new();
+    let mut current = None;
+    for line in block.lines() {
+        if let Some(id) = line.strip_prefix("- id:") {
+            rows.push((unquote(id).to_string(), None));
+            current = Some(rows.len() - 1);
+        } else if line.starts_with("- ") {
+            current = None;
+        } else if let (Some(i), Some(v)) = (current, line.trim_start().strip_prefix("disabled:")) {
+            match v.trim() {
+                "true" => rows[i].1 = Some(true),
+                "false" => rows[i].1 = Some(false),
+                _ => {}
+            }
+        }
+    }
+    rows
+}
+
+/// 把用户在插件页改过的开关（顶层条目的 `disabled:` 字面值）带进新块，其余以新块为准。
+/// 启动自检若直接按标准块覆盖，等于不声不响地撤销用户的手动操作（2026-12-02 用户手动
+/// 打开两个条目后即如此）。只带 `disabled`：条目 id、包名、config 都以新块为准——
+/// 那些是结构，改错了组合就加载不起来；`disabled` 是用户的取舍，后果由告知承担。
+/// 新块里没有 `disabled` 行的条目（helper 块的 cua-windows）而用户设过，就在条目末尾补一行。
+fn carry_user_toggles(existing: &str, canonical: &str) -> String {
+    /// 顶层条目结束：它没有 `disabled` 行而用户设过，就补一行。
+    fn close_row(out: &mut Vec<String>, user: &[(String, Option<bool>)], id: Option<&str>, emitted: bool) {
+        if emitted {
+            return;
+        }
+        if let Some(id) = id {
+            if let Some((_, Some(flag))) = user.iter().find(|(u, _)| u == id) {
+                out.push(format!("  disabled: {flag}"));
+            }
+        }
+    }
+    let user = top_level_disabled(existing);
+    let nl = newline_of(canonical);
+    let mut lines: Vec<&str> = canonical.split(nl).collect();
+    let trailing_newline = lines.last().is_some_and(|l| l.is_empty());
+    if trailing_newline {
+        lines.pop();
+    }
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 1);
+    let mut current: Option<String> = None;
+    let mut emitted = false;
+    for line in lines {
+        if let Some(id) = line.strip_prefix("- id:") {
+            close_row(&mut out, &user, current.as_deref(), emitted);
+            current = Some(unquote(id).to_string());
+            emitted = false;
+            out.push(line.to_string());
+        } else if line.starts_with("- ") {
+            close_row(&mut out, &user, current.as_deref(), emitted);
+            current = None;
+            emitted = false;
+            out.push(line.to_string());
+        } else {
+            let mut replaced = line.to_string();
+            if let Some(id) = current.as_deref() {
+                if let Some(rest) = line.trim_start().strip_prefix("disabled:") {
+                    let literal = rest.trim();
+                    if literal == "true" || literal == "false" {
+                        emitted = true;
+                        if let Some((_, Some(flag))) = user.iter().find(|(u, _)| u == id) {
+                            let indent = &line[..line.len() - line.trim_start().len()];
+                            replaced = format!("{indent}disabled: {flag}");
+                        }
+                    }
+                }
+            }
+            out.push(replaced);
+        }
+    }
+    close_row(&mut out, &user, current.as_deref(), emitted);
+    if trailing_newline {
+        out.push(String::new());
+    }
+    out.join(nl)
+}
+
+/// 追加 / 原位替换托管块，正文由调用方给；文件其余内容逐字节不动。
+/// 文件没有托管标记、却已引用官方 Cua Driver 插件（非本命令写入）时原样返回——
+/// 再追加一份同 id 的 insert 条目会让 dsh 加载器拒绝整层覆盖。
+fn upsert_with(text: &str, body: &str) -> String {
     if block_range(text).is_none() && references_native_plugin(text) {
         return text.to_string();
     }
     let nl = newline_of(text);
-    let block = managed_block(nl, shared_ui_id);
     match block_range(text) {
         Some((begin, end)) => {
-            let mut out = String::with_capacity(text.len() + block.len());
+            let mut out = String::with_capacity(text.len());
             out.push_str(&text[..begin]);
             out.push_str(BEGIN);
             out.push_str(nl);
-            out.push_str(&block);
+            out.push_str(body);
             out.push_str(END);
             out.push_str(&text[end..]);
             out
@@ -198,11 +508,31 @@ pub(crate) fn upsert_block(text: &str, shared_ui_id: &str) -> String {
             out.push_str(nl);
             out.push_str(BEGIN);
             out.push_str(nl);
-            out.push_str(&block);
+            out.push_str(body);
             out.push_str(END);
             out.push_str(nl);
             out
         }
+    }
+}
+
+/// 追加 Cua Driver 托管块；已有标记则原位替换；已被引用但无标记（非本命令写入）则原样返回。
+/// `shared_ui_id` 见 shared_ui_entry_id。
+pub(crate) fn upsert_block(text: &str, shared_ui_id: &str) -> String {
+    upsert_with(text, &driver_block(newline_of(text), shared_ui_id))
+}
+
+/// 追加 helper 托管块；已有标记则原位替换。只在原块也是 helper 块时把用户在插件页改过的
+/// 开关带过去（比如用户自己关掉了 cua-windows——那是用户的取舍，不替他打开）。从 Cua
+/// Driver 块换过来时不带：那边 cua-windows 的 `disabled: true` 是那种模式的标准写法，
+/// 带进 helper 块等于把要启用的后端关掉。`spec` 见 helper_spec。
+fn upsert_helper_block(text: &str, spec: &HelperSpec) -> String {
+    let canonical = helper_block(newline_of(text), spec);
+    match block_body(text) {
+        Some(existing) if managed_kind(existing) == ManagedKind::Helper => {
+            upsert_with(text, &carry_user_toggles(existing, &canonical))
+        }
+        _ => upsert_with(text, &canonical),
     }
 }
 
@@ -270,16 +600,378 @@ fn target_profiles() -> Vec<String> {
     target_profiles_under(&install::dsh_home().join("profiles"))
 }
 
-/// 是否已有 profile 切换到官方 Cua Driver 提供方（已切换的机器不再提示后端缺失）。
-pub fn any_profile_switched() -> bool {
-    target_profiles()
-        .iter()
-        .any(|name| profile_switch_state(name) != SwitchedState::NotSwitched)
+/// 是否有 profile 已经由壳托管了电脑操作（Cua Driver 提供方或官方 Windows 后端），或手配了
+/// `helperPath`——这些机器不再提示「后端缺失」。
+pub fn any_profile_managed() -> bool {
+    target_profiles().iter().any(|name| {
+        std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml"))
+            .map(|t| overlay_mode(&t) != OverlayMode::Default || t.contains("helperPath:"))
+            .unwrap_or(false)
+    })
 }
 
 /// 是否有 profile 启用了电脑操作组合包（没启用的机器与后端缺失无关，不该被打扰）。
 pub fn any_profile_targeted() -> bool {
     !target_profiles().is_empty()
+}
+
+fn profile_mode(name: &str) -> OverlayMode {
+    std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml"))
+        .map(|t| overlay_mode(&t))
+        .unwrap_or(OverlayMode::Default)
+}
+
+/// 托盘用的当前状态（跨 profile 汇总）：None = 没有 profile 启用电脑操作组合包。
+/// 各 profile 模式不同时按 Driver > Helper > Unmanaged > Default 取一个。
+pub fn current_mode() -> Option<OverlayMode> {
+    let profiles = target_profiles();
+    if profiles.is_empty() {
+        return None;
+    }
+    let modes: Vec<OverlayMode> = profiles.iter().map(|n| profile_mode(n)).collect();
+    [
+        OverlayMode::Driver,
+        OverlayMode::Helper,
+        OverlayMode::Unmanaged,
+        OverlayMode::Default,
+    ]
+    .into_iter()
+    .find(|m| modes.contains(m))
+}
+
+/// 官方 Windows 后端模式下，是否有 profile 的 `helperPath` 指不到「当前运行时版本且在位」的
+/// helper（升级后重建失败、缓存目录被删）。托盘据此多给一项「重建 helper」。
+pub fn helper_out_of_date() -> bool {
+    let Some(version) = install::installed_dsh_version() else {
+        return false;
+    };
+    let current = helper_exe(&version);
+    target_profiles().iter().any(|name| {
+        std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml"))
+            .ok()
+            .and_then(|t| block_body(&t).filter(|b| managed_kind(b) == ManagedKind::Helper).map(str::to_owned))
+            .and_then(|b| block_helper_path(&b))
+            .is_some_and(|p| p != current || !current.is_file())
+    })
+}
+
+/// 官方 Windows 后端模式下，各 profile 的 `helperPath` 指到的在位 helper（去重，不分大小写、
+/// 不分斜杠方向）。壳托管的共享桌面服务按这份清单对齐（见 cua_shared_service）。
+pub(crate) fn helper_exes_in_use() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for name in target_profiles() {
+        let Ok(text) = std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml")) else {
+            continue;
+        };
+        let Some(body) = block_body(&text).filter(|b| managed_kind(b) == ManagedKind::Helper) else {
+            continue;
+        };
+        let Some(path) = block_helper_path(body).filter(|p| p.is_file()) else {
+            continue;
+        };
+        if !out.iter().any(|p| same_path(p, &path)) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Windows 路径比较：不分大小写、不分斜杠方向（覆盖层里两种写法都可能出现）。
+fn same_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    norm(a) == norm(b)
+}
+
+/* ── 官方 Windows 后端的 helper ── */
+
+/// helper 的就位位置：`<运行时根>\cache\cua-helper\<dsh 版本>\win-x64\dsh-cua-windows.exe`。
+/// 每个运行时版本一份：helper 与插件同仓同 tag，升级后重建新的一份，旧版本不再被任何
+/// profile 引用时才清理。目录名不用 install.rs 休眠代码里的 `cache\cua-native`
+/// （那是旧版「单文件回填」的位置，语义不同）。
+pub fn helper_exe(version: &str) -> PathBuf {
+    runtime::runtime_root()
+        .join("cache")
+        .join("cua-helper")
+        .join(version)
+        .join("win-x64")
+        .join(HELPER_EXE)
+}
+
+/// 一条命令的运行器：真实环境是 run_logged（输出落日志、超时击杀整树）；测试换成假件。
+type Runner<'a> = &'a dyn Fn(&mut Command, Duration) -> Result<Outcome, String>;
+
+/// 确保 `version` 的 helper 在位：有则直接返回路径；没有就按官方源码构建。
+pub fn ensure_helper(version: &str) -> Result<PathBuf, String> {
+    ensure_helper_with(version, &run_logged)
+}
+
+fn ensure_helper_with(version: &str, run: Runner) -> Result<PathBuf, String> {
+    let exe = helper_exe(version);
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    build_helper_with(version, run)
+}
+
+/// 按官方源码构建 helper（上游包 README「Setup」的第 3 条路）：
+///  1. 稀疏克隆官方仓库，tag `dsh-v<version>`，只取 `UPSTREAM_PACKAGE/native`；
+///  2. 在包目录执行官方包 `scripts.build:native:x64` 的同一条 `dotnet publish`；
+///  3. 产物整目录就位为 `cache\cua-helper\<version>\win-x64`，清理构建目录。
+/// 克隆与稀疏检出各要一次网络往返：2026-12-02 实测 `git clone` 偶发
+/// `schannel: failed to receive handshake`，同一命令重试即过，所以整段最多试 3 次。
+fn build_helper_with(version: &str, run: Runner) -> Result<PathBuf, String> {
+    // 进程内一次只构建一份：托盘重复点击会各起一个线程，后到的等先到的就位后直接复用
+    static BUILD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = BUILD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let exe = helper_exe(version);
+    if exe.is_file() {
+        return Ok(exe);
+    }
+    let started = Instant::now();
+    let dotnet = find_dotnet_sdk(run)?;
+    ensure_git_available(run)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let workspace = runtime::runtime_root()
+        .join("cache")
+        .join("cua-helper-build")
+        .join(format!("{version}-{stamp}"));
+    let src = workspace.join("src");
+    let out = workspace.join("out");
+    let package = src.join(UPSTREAM_PACKAGE);
+    let built = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&workspace).map_err(|e| format!("构建目录创建失败（{}）：{e}", workspace.display()))?;
+        clone_upstream_package(&src, version, run)?;
+        let project = package.join("native").join("entry").join("CuaWindows.csproj");
+        if !project.is_file() {
+            return Err(format!("官方源码里找不到 {}", project.display()));
+        }
+        // 与官方包 scripts.build:native:x64、以及它启用时自动构建的 argv 逐项一致，只换输出目录
+        let mut c = Command::new(&dotnet);
+        c.args([
+            "publish",
+            "native/entry/CuaWindows.csproj",
+            "--configuration",
+            "Release",
+            "--runtime",
+            "win-x64",
+            "--self-contained",
+            "true",
+            "--output",
+        ])
+        .arg(&out)
+        .arg("-p:EnableWindowsTargeting=true");
+        c.current_dir(&package);
+        for (k, v) in [("DOTNET_CLI_TELEMETRY_OPTOUT", "1"), ("DOTNET_NOLOGO", "1"), ("DOTNET_SKIP_FIRST_TIME_EXPERIENCE", "1")] {
+            c.env(k, v);
+        }
+        let outcome = run(&mut c, Duration::from_secs(2400))?;
+        if !outcome.success {
+            return Err(format!(
+                "dotnet publish 失败：{}",
+                if outcome.stderr_tail.is_empty() { "（无输出，见运行时日志）".to_string() } else { outcome.stderr_tail.clone() }
+            ));
+        }
+        if !out.join(HELPER_EXE).is_file() {
+            return Err(format!("dotnet publish 结束了，但产物里没有 {HELPER_EXE}（{}）", out.display()));
+        }
+        // 先把产物整目录搬去就位，再清构建目录——产物就在构建目录里，顺序反了就是先删后搬
+        let final_dir = exe.parent().ok_or("helper 就位路径没有父目录")?;
+        // 目标目录在而主程序不在：上一次就位中断的残片（进函数时已确认主程序不在）
+        if final_dir.exists() {
+            std::fs::remove_dir_all(final_dir).map_err(|e| format!("清理残片失败（{}）：{e}", final_dir.display()))?;
+        }
+        move_dir(&out, final_dir).map_err(|e| format!("helper 就位失败（→ {}）：{e}", final_dir.display()))?;
+        if !exe.is_file() {
+            return Err(format!("helper 就位后找不到 {}", exe.display()));
+        }
+        Ok(())
+    })();
+    // 构建目录（含约 200MB 中间产物）无论成败都清掉；清不掉只留日志
+    if workspace.exists() {
+        if let Err(e) = std::fs::remove_dir_all(&workspace) {
+            log(&format!("[warn] 构建目录未清理（{}）：{e}，可手动删除", workspace.display()));
+        }
+    }
+    built?;
+    log(&format!(
+        "helper 已按官方源码构建并就位（tag dsh-v{version}，{} 秒）：{}",
+        started.elapsed().as_secs(),
+        exe.display()
+    ));
+    Ok(exe)
+}
+
+/// 找 .NET SDK（主版本 ≥ 10：官方 helper 的目标框架是 net10.0）。先用 PATH 上的 `dotnet`
+/// （官方包自己的做法），再试官方安装器的固定位置。
+fn find_dotnet_sdk(run: Runner) -> Result<PathBuf, String> {
+    let mut candidates = vec![PathBuf::from("dotnet")];
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        let fixed = PathBuf::from(program_files).join("dotnet").join(if cfg!(windows) { "dotnet.exe" } else { "dotnet" });
+        if !candidates.contains(&fixed) {
+            candidates.push(fixed);
+        }
+    }
+    let mut seen = Vec::new();
+    for program in candidates {
+        let mut c = Command::new(&program);
+        c.arg("--list-sdks");
+        let found = match run(&mut c, Duration::from_secs(60)) {
+            Ok(o) if o.success => sdk_major_at_least_10(&o.stdout),
+            Ok(o) => {
+                seen.push(format!("{}：退出码非 0 {}", program.display(), non_empty(&o.stderr_tail)));
+                false
+            }
+            Err(e) => {
+                seen.push(format!("{}：{e}", program.display()));
+                false
+            }
+        };
+        if found {
+            return Ok(program);
+        }
+    }
+    Err(format!(
+        "没有找到 .NET 10 SDK（官方 helper 的目标框架是 net10.0；已试：{}）。请安装 .NET 10 SDK 后重试\
+         （https://dotnet.microsoft.com/download/dotnet/10.0）",
+        if seen.is_empty() { "PATH 上的 dotnet".to_string() } else { seen.join("；") }
+    ))
+}
+
+fn sdk_major_at_least_10(list_sdks: &str) -> bool {
+    // 输出每行形如 `10.0.404 [C:\Program Files\dotnet\sdk]`
+    list_sdks.lines().any(|line| {
+        line.trim()
+            .split(['.', ' ', '['])
+            .next()
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 10)
+    })
+}
+
+fn ensure_git_available(run: Runner) -> Result<(), String> {
+    let mut c = git_command();
+    c.arg("--version");
+    match run(&mut c, Duration::from_secs(60)) {
+        Ok(o) if o.success => Ok(()),
+        Ok(o) => Err(format!("git 不可用：{}", non_empty(&o.stderr_tail))),
+        Err(e) => Err(format!("没有找到 git（克隆官方源码需要）：{e}。请安装 Git for Windows 后重试（https://git-scm.com/download/win）")),
+    }
+}
+
+fn git_command() -> Command {
+    let mut c = Command::new("git");
+    // 公开仓库，不许弹凭据提示挂住流程
+    c.env("GIT_TERMINAL_PROMPT", "0");
+    c
+}
+
+fn non_empty(s: &str) -> String {
+    if s.is_empty() { "（无输出）".to_string() } else { s.to_string() }
+}
+
+/// 稀疏克隆官方仓库里的 helper 源码到 `src`（tag `dsh-v<version>`，只取 `UPSTREAM_PACKAGE/native`）。
+fn clone_upstream_package(src: &Path, version: &str, run: Runner) -> Result<(), String> {
+    const ATTEMPTS: u32 = 3;
+    let tag = format!("dsh-v{version}");
+    let mut last = String::new();
+    let mut cloned = false;
+    for attempt in 1..=ATTEMPTS {
+        let _ = std::fs::remove_dir_all(src);
+        let outcome = (|| -> Result<Outcome, String> {
+            let mut c = git_command();
+            c.args(["-c", "core.longpaths=true", "clone", "--depth", "1", "--branch", &tag, "--single-branch", "--filter=blob:none", "--sparse", UPSTREAM_REPO])
+                .arg(src);
+            let o = run(&mut c, Duration::from_secs(900))?;
+            if !o.success {
+                return Ok(o);
+            }
+            let mut c = git_command();
+            c.arg("-C").arg(src).args(["sparse-checkout", "set", &format!("{UPSTREAM_PACKAGE}/native")]);
+            run(&mut c, Duration::from_secs(600))
+        })()
+        .map_err(|e| format!("{tag} 第 {attempt}/{ATTEMPTS} 次失败：{e}"))?;
+        if outcome.success {
+            cloned = true;
+            break;
+        }
+        last = format!("git 退出码非 0：{}", non_empty(&outcome.stderr_tail));
+        log(&format!("{tag} 第 {attempt}/{ATTEMPTS} 次失败：{last}"));
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    if !cloned {
+        return Err(format!("克隆官方仓库失败（{UPSTREAM_REPO}，tag {tag}）：{last}"));
+    }
+    Ok(())
+}
+
+/// 整目录搬家：同卷直接改名；不行（被占用、跨卷）就逐文件复制后删源。
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_dir(from, to)?;
+            std::fs::remove_dir_all(from)
+        }
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let dst = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &dst)?;
+        } else {
+            std::fs::copy(entry.path(), dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// 清掉不再被任何 profile 的覆盖层引用的旧版本 helper（每份约 200MB）；当前运行时版本的
+/// 那份总是保留。引用判断不分大小写、不分斜杠方向（Windows 路径两种写法都认）。
+/// 删不掉（helper 服务还在跑、文件占用）只留日志。
+fn prune_helpers(current_version: &str) {
+    let root = runtime::runtime_root().join("cache").join("cua-helper");
+    // 列举的是版本目录（<版本>\），要保留的也得是版本目录：拿 win-x64 子目录去比永远不等，
+    // 当前版本会被当成「旧版本」（只在被覆盖层引用时才侥幸留下）
+    let keep_dir = helper_exe(current_version).parent().and_then(|p| p.parent().map(Path::to_path_buf));
+    let patches: Vec<String> = std::fs::read_dir(profiles_root())
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| std::fs::read_to_string(e.path().join("cordis.patch.yml")).ok())
+                .map(|p| p.replace('\\', "/").to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() || Some(&entry.path()) == keep_dir.as_ref() {
+            continue;
+        }
+        let dir = entry.path().to_string_lossy().to_string();
+        if patches.iter().any(|p| p.contains(&dir.replace('\\', "/").to_lowercase())) {
+            log(&format!("旧 helper 仍被覆盖层引用，保留：{dir}"));
+            continue;
+        }
+        // 壳托管的共享桌面服务若还跑着这个版本，exe 被占用目录删不掉：先收掉
+        crate::cua_shared_service::stop_under(&entry.path());
+        match std::fs::remove_dir_all(entry.path()) {
+            Ok(()) => log(&format!("已清理不再被引用的旧 helper：{dir}")),
+            Err(e) => log(&format!("[warn] 旧 helper 未清理（{dir}）：{e}")),
+        }
+    }
 }
 
 /* ── 官方命令 ── */
@@ -294,11 +986,12 @@ fn pump<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Ve
     })
 }
 
-/// 子进程结果：是否成功、stderr 摘要（进结果文案）、以及完整 stderr 是否属于
-/// 「文件访问被拒/被占用」（判定必须看全文，见 install::failure_summary 的说明）。
+/// 子进程结果：是否成功、stdout（查 SDK 版本用）、stderr 摘要（进结果文案），以及完整
+/// stderr 是否属于「文件访问被拒/被占用」（判定必须看全文，见 install::failure_summary 的说明）。
 #[derive(Debug)]
 struct Outcome {
     success: bool,
+    stdout: String,
     stderr_tail: String,
     access_refused: bool,
 }
@@ -348,20 +1041,19 @@ fn run_logged(c: &mut Command, cap: Duration) -> Result<Outcome, String> {
             }
         }
     };
-    let mut stderr = Vec::new();
+    let mut collected = [Vec::new(), Vec::new()];
     for (i, stream) in streams.into_iter().enumerate() {
         if let Ok(bytes) = stream.join() {
             if let Some(f) = log.as_mut() {
                 let _ = f.write_all(&bytes);
             }
-            if i == 1 {
-                stderr = bytes;
-            }
+            collected[i] = bytes;
         }
     }
-    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    let stderr = String::from_utf8_lossy(&collected[1]).into_owned();
     Ok(Outcome {
         success: status.success(),
+        stdout: String::from_utf8_lossy(&collected[0]).into_owned(),
         // 判定看全文，摘要只负责展示
         access_refused: !status.success() && is_transient_access_error(&stderr),
         stderr_tail: install::failure_summary(&stderr),
@@ -402,7 +1094,7 @@ fn official_plugin_cmd(profile: &str, action: &str, spec: &str) -> Result<(), St
     ))
 }
 
-fn log(msg: &str) {
+pub(crate) fn log(msg: &str) {
     if let Some(mut f) = runtime::open_log_append() {
         let _ = writeln!(f, "[cua-provider] {msg}");
     }
@@ -432,40 +1124,26 @@ fn backup_profiles(profiles: &[String], stamp: u64) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// 覆盖层相对「官方 Cua Driver 提供方」的状态。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum SwitchedState {
-    /// 未引用该插件（组合包默认的 cua-windows 在用）。
-    NotSwitched,
-    /// 已切换，且条目由本命令管理（有托管标记）。
-    Managed,
-    /// 已引用该插件，但条目不是本命令写的（无标记）——只读不写，避免重复插入。
-    Unmanaged,
-}
-
-fn switched_state(text: &str) -> SwitchedState {
-    if has_block(text) {
-        SwitchedState::Managed
-    } else if references_native_plugin(text) {
-        SwitchedState::Unmanaged
-    } else {
-        SwitchedState::NotSwitched
-    }
-}
-
-fn profile_switch_state(name: &str) -> SwitchedState {
-    std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml"))
-        .map(|t| switched_state(&t))
-        .unwrap_or(SwitchedState::NotSwitched)
-}
-
 /// 对单个 profile 执行切换，返回一句结果描述。
-fn switch_profile(name: &str, provider: Provider) -> Result<String, String> {
+fn switch_profile(name: &str, plan: &Plan) -> Result<String, String> {
     let dir = profiles_root().join(name);
     let patch = dir.join("cordis.patch.yml");
     let text = std::fs::read_to_string(&patch).unwrap_or_default();
-    let before = switched_state(&text);
-    match provider {
+    let before = overlay_mode(&text);
+    let write = |next: String| runtime::write_atomic(&patch, next.as_bytes()).map_err(|e| format!("覆盖层写入失败（{}）：{e}", patch.display()));
+    // 卸载官方 Cua Driver 插件，尽力而为：覆盖层已不再引用该包，残留依赖无害。
+    let uninstall_native = |notes: &mut Vec<String>| {
+        if profile_dep_has(&dir, NATIVE_PLUGIN) {
+            match install::ensure_pnpm_available().and_then(|_| official_plugin_cmd(name, "remove", NATIVE_PLUGIN)) {
+                Ok(()) => notes.push("官方 Cua Driver 插件已卸载".to_string()),
+                Err(e) => {
+                    log(&format!("{name}：[warn] 官方卸载命令未完成：{e}"));
+                    notes.push(format!("官方卸载命令未完成（依赖仍留在清单里，无害）：{e}"));
+                }
+            }
+        }
+    };
+    match plan.provider {
         Provider::CuaDriverNative => {
             let version = install::installed_dsh_version()
                 .ok_or("读不到已安装的 dsh 版本，无法确定插件版本")?;
@@ -473,63 +1151,66 @@ fn switch_profile(name: &str, provider: Provider) -> Result<String, String> {
             // 先装后改覆盖层：官方安装失败时不留下一行指向不存在包的配置
             install::ensure_pnpm_available()?;
             official_plugin_cmd(name, "add", &spec)?;
-            let shared_ui_id = installed_shared_ui_id();
-            let next = upsert_block(&text, &shared_ui_id);
+            let next = upsert_block(&text, &installed_shared_ui_id());
             let changed = next != text;
             if changed {
-                runtime::write_atomic(&patch, next.as_bytes())
-                    .map_err(|e| format!("覆盖层写入失败（{}）：{e}", patch.display()))?;
+                write(next)?;
             }
-            match before {
-                SwitchedState::Managed if changed => {
-                    log(&format!("{name}：插件已对齐 {spec}，覆盖层托管块已更新"));
-                    Ok(format!("插件已对齐 {spec}，覆盖层托管块已更新"))
-                }
-                SwitchedState::Managed => {
-                    log(&format!("{name}：插件已对齐 {spec}，覆盖层托管块已在位"));
-                    Ok(format!("插件已对齐 {spec}，覆盖层无需变更"))
-                }
-                SwitchedState::Unmanaged => {
+            let managed = matches!(before, OverlayMode::Driver | OverlayMode::Helper);
+            let msg = match (before, changed) {
+                (_, true) if managed => format!("插件已对齐 {spec}，覆盖层托管块已更新"),
+                (_, false) if managed => format!("插件已对齐 {spec}，覆盖层无需变更"),
+                (OverlayMode::Unmanaged, _) => {
                     // 不追加：重复的同 id 条目会让 dsh 加载器拒绝整层覆盖
-                    log(&format!("{name}：插件已对齐 {spec}；覆盖层已有非本命令写入的引用，未改动"));
-                    Ok(format!("已安装 {spec}；覆盖层已有该插件的条目（非本命令写入），未改动"))
+                    let msg = format!("已安装 {spec}；覆盖层已有该插件的条目（非本命令写入），未改动");
+                    log(&format!("{name}：{msg}"));
+                    return Ok(msg);
                 }
-                SwitchedState::NotSwitched => {
-                    log(&format!("{name}：已安装 {spec}，覆盖层已追加托管块"));
-                    Ok(format!("已安装 {spec}，覆盖层已追加托管块"))
-                }
-            }
+                _ => format!("已安装 {spec}，覆盖层已追加托管块"),
+            };
+            log(&format!("{name}：{msg}"));
+            Ok(msg)
         }
-        Provider::CuaWindows => match before {
-            SwitchedState::NotSwitched => Ok("未切换过，无需还原".to_string()),
-            SwitchedState::Unmanaged => Err(
+        Provider::CuaWindows => {
+            let spec = plan.helper.as_ref().expect("apply 已保证 helper 与条目配置就位");
+            if before == OverlayMode::Unmanaged {
+                return Err(
+                    "覆盖层里对官方 Cua Driver 插件的引用不是本命令写入的（缺少托管标记），为避免重复插入没有改动；如需启用请手动删除相关条目后重试".into(),
+                );
+            }
+            let next = upsert_helper_block(&text, spec);
+            let changed = next != text;
+            if changed {
+                write(next)?;
+            }
+            let mut notes = vec![match (before, changed) {
+                (OverlayMode::Helper, true) => "覆盖层 helperPath 已指向当前运行时的 helper".to_string(),
+                (OverlayMode::Helper, false) => "覆盖层已指向本机 helper，无需变更".to_string(),
+                (OverlayMode::Driver, _) => "托管块已由 Cua Driver 提供方换为官方 Windows 后端：cua-windows 与共享权限界面恢复启用".to_string(),
+                _ => "覆盖层已写入 helperPath（cua-windows 与共享权限界面保持启用）".to_string(),
+            }];
+            uninstall_native(&mut notes);
+            log(&format!("{name}：已切换为官方 Windows 后端（{}）", notes.join("；")));
+            Ok(notes.join("；"))
+        }
+        Provider::UpstreamDefault => match before {
+            OverlayMode::Default => Ok("未托管，无需还原".to_string()),
+            OverlayMode::Unmanaged => Err(
                 "覆盖层里对该插件的引用不是本命令写入的（缺少托管标记），为避免误删没有改动；如需还原请手动删除相关条目".into(),
             ),
-            SwitchedState::Managed => {
+            OverlayMode::Driver | OverlayMode::Helper => {
                 let mut notes = vec!["覆盖层托管块已移除".to_string()];
-                runtime::write_atomic(&patch, remove_block(&text).as_bytes())
-                    .map_err(|e| format!("覆盖层写入失败（{}）：{e}", patch.display()))?;
-                // 卸载尽力而为：覆盖层已不再引用该包，残留依赖无害
-                if profile_dep_has(&dir, NATIVE_PLUGIN) {
-                    match install::ensure_pnpm_available()
-                        .and_then(|_| official_plugin_cmd(name, "remove", NATIVE_PLUGIN))
-                    {
-                        Ok(()) => notes.push("官方插件已卸载".to_string()),
-                        Err(e) => {
-                            log(&format!("{name}：[warn] 官方卸载命令未完成：{e}"));
-                            notes.push(format!("官方卸载命令未完成（依赖仍留在清单里，无害）：{e}"));
-                        }
-                    }
-                }
-                log(&format!("{name}：已还原为 cua-windows（{}）", notes.join("；")));
+                write(remove_block(&text))?;
+                uninstall_native(&mut notes);
+                log(&format!("{name}：已回到组合包默认的 cua-windows（{}）", notes.join("；")));
                 Ok(notes.join("；"))
             }
         },
     }
 }
 
-/// 停服务前的确认文案（纯函数便于单测）。还原时必须说清后果：上游没发布 cua-windows
-/// 的后端，还原回去电脑操作就是不可用，不能让用户以为是「修回去」。
+/// 停服务前的确认文案（纯函数便于单测）。回去的路必须说清后果：上游没发布 cua-windows
+/// 的后端，回去就是不可用，不能让用户以为是「修回去」。
 fn confirm_body(provider: Provider) -> String {
     match provider {
         Provider::CuaDriverNative => {
@@ -540,25 +1221,19 @@ fn confirm_body(provider: Provider) -> String {
                 .into()
         }
         Provider::CuaWindows => {
-            "将还原为组合包默认的 cua-windows。上游尚未发布它的后端，还原后电脑操作不可用、\
-             插件页会显示异常（「系统权限 / 管理可访问的应用」面板随之恢复）。\n\
+            "将启用官方 Windows 后端（cua-windows）：helper 已在本机就位，组合包的「系统权限 / \
+             管理可访问的应用」面板随之可用。若此前切换过官方 Cua Driver 提供方，会卸载它\
+             （两者互斥）。\n\
+             需要重启服务，会中断正在执行的任务。仍要继续吗？"
+                .into()
+        }
+        Provider::UpstreamDefault => {
+            "将撤掉壳对电脑操作的托管，回到组合包默认的 cua-windows（不配 helper）。上游没有发布\
+             它的后端，回去后电脑操作不可用、插件页会显示异常。\n\
              需要重启服务，会中断正在执行的任务。仍要继续吗？"
                 .into()
         }
     }
-}
-
-/// 托盘菜单用的当前状态：None = 没有 profile 启用电脑操作组合包（菜单项不出现）；
-/// Some(CuaDriverNative) = 已切换（菜单项变为「还原」）；Some(CuaWindows) = 组合包默认。
-pub fn current_choice() -> Option<Provider> {
-    let profiles = target_profiles();
-    if profiles.is_empty() {
-        return None;
-    }
-    let switched = profiles
-        .iter()
-        .any(|name| profile_switch_state(name) != SwitchedState::NotSwitched);
-    Some(if switched { Provider::CuaDriverNative } else { Provider::CuaWindows })
 }
 
 /// 切换 Windows 电脑操作提供方。`restart`：应用运行中调用时停服务、改完再启动；
@@ -566,7 +1241,9 @@ pub fn current_choice() -> Option<Provider> {
 /// 返回给用户的结果文案。
 pub fn apply(app: &tauri::AppHandle, spec: &str, restart: bool) -> Result<String, String> {
     let Some(provider) = Provider::parse(spec) else {
-        return Err(format!("未知的提供方「{spec}」，可选：cua-driver-native / cua-windows"));
+        return Err(format!(
+            "未知的提供方「{spec}」，可选：cua-driver-native（官方 Cua Driver 提供方）/ cua-windows（官方 Windows 后端 + 本机 helper）/ upstream-default（撤掉托管，回到组合包默认）"
+        ));
     };
     if !cfg!(windows) {
         return Err("电脑操作提供方切换只针对 Windows".into());
@@ -576,6 +1253,35 @@ pub fn apply(app: &tauri::AppHandle, spec: &str, restart: bool) -> Result<String
         return Err("没有 profile 启用「自动电脑操作」组合包，无需切换".into());
     }
     log(&format!("开始：{spec}（profile：{}）", profiles.join("、")));
+
+    // 官方 Windows 后端：helper 先于一切改动就位。首次要构建（克隆 + dotnet publish，数分钟），
+    // 放在停服务与任务确认之前——构建失败时什么都没动，构建期间服务照常运行。
+    let mut helper = None;
+    if provider == Provider::CuaWindows {
+        let version = install::installed_dsh_version()
+            .ok_or("读不到已安装的 dsh 版本，无法确定 helper 的源码版本")?;
+        let exe = helper_exe(&version);
+        // 先确认条目的 id 与配置拿得到（见 helper_spec），再花时间构建：拿不到就什么都没动
+        let existing = profiles.iter().find_map(|name| existing_helper_body(name));
+        let spec = helper_spec(exe.clone(), existing.as_deref()).inspect_err(|e| log(&format!("官方 Windows 后端未启用：{e}")))?;
+        if exe.is_file() {
+            log(&format!("helper 已在位：{}", exe.display()));
+        } else {
+            log(&format!("helper 不在位，开始按官方源码构建（tag dsh-v{version}）"));
+            if restart {
+                status::set(app, "正在按官方源码构建官方 Windows 后端的 helper（首次需要几分钟：克隆官方仓库 + dotnet publish）…");
+            }
+        }
+        ensure_helper(&version).map_err(|e| {
+            log(&format!("helper 未就位：{e}"));
+            if restart {
+                status::set(app, "官方 Windows 后端的 helper 没有构建成功，电脑操作配置未改动（详见通知）");
+            }
+            format!("官方 Windows 后端的 helper 没有就位，电脑操作配置未改动：{e}")
+        })?;
+        helper = Some(spec);
+    }
+    let plan = Plan { provider, helper };
 
     let state: tauri::State<crate::AppState> = app.state();
     let remote = *state.mode.lock().unwrap() == "remote";
@@ -602,7 +1308,7 @@ pub fn apply(app: &tauri::AppHandle, spec: &str, restart: bool) -> Result<String
     let mut ok = Vec::new();
     let mut failed = Vec::new();
     for name in &profiles {
-        match switch_profile(name, provider) {
+        match switch_profile(name, &plan) {
             Ok(msg) => {
                 log(&format!("{name}：{msg}"));
                 ok.push(format!("{name}：{msg}"));
@@ -621,29 +1327,51 @@ pub fn apply(app: &tauri::AppHandle, spec: &str, restart: bool) -> Result<String
         }
     }
     if failed.is_empty() {
-        // 功能验证只能由用户在会话里做：这里直接告诉怎么验，免得只看插件页
-        let panels_off = profiles.iter().all(|name| {
-            std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml"))
-                .map(|t| block_disables_shared_ui(&t))
-                .unwrap_or(false)
-        });
-        let tail = match provider {
-            // 面板只在托管块里停用；覆盖层非本命令写入的 profile 没动，不能说成已停用
-            Provider::CuaDriverNative if panels_off => {
-                "。组合包的「系统权限 / 管理可访问的应用」面板已停用（它们只属于 cua-windows / \
-                 cua-macos 助手，在该提供方下只会报错）。\
-                 验证：在会话里让模型截一张屏幕图（它使用 cua_driver_native__ 前缀的工具）"
-            }
+        let (head, tail) = match provider {
             Provider::CuaDriverNative => {
-                "。验证：在会话里让模型截一张屏幕图（它使用 cua_driver_native__ 前缀的工具）"
+                // 功能验证只能由用户在会话里做：这里直接告诉怎么验，免得只看插件页
+                let panels_off = profiles.iter().all(|name| {
+                    std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml"))
+                        .map(|t| block_disables_shared_ui(&t))
+                        .unwrap_or(false)
+                });
+                // 面板只在托管块里停用；覆盖层非本命令写入的 profile 没动，不能说成已停用
+                let how = "。验证：在会话里让模型截一张屏幕图（它使用 cua_driver_native__ 前缀的工具）";
+                let tail = if panels_off {
+                    format!(
+                        "。组合包的「系统权限 / 管理可访问的应用」面板已停用（它们只属于 cua-windows / \
+                         cua-macos 助手，在该提供方下只会报错）{how}"
+                    )
+                } else {
+                    how.to_string()
+                };
+                ("电脑操作提供方已切换为官方 Cua Driver 提供方", tail)
             }
-            Provider::CuaWindows => "",
+            Provider::CuaWindows => {
+                let mut tail = "。验证：插件页「自动电脑操作」里 cua-windows 与「自动电脑操作服务」(ui-cua) 均显示运行中、\
+                                 不再报错，组合包页的「系统权限 / 管理可访问的应用」面板可打开；在会话里让模型截一张屏幕图"
+                    .to_string();
+                // 提权运行时官方启动器连不上它自己经 Explorer 拉起的未提权共享服务（见
+                // cua_shared_service）：告诉用户这次是壳托管的，免得他以为走的还是官方那条路
+                if crate::cua_shared_service::shell_is_elevated() {
+                    tail.push_str("。本应用以管理员身份运行：官方后端的共享桌面服务改由应用托管启动（日志可见「共享服务已由壳托管启动」）");
+                }
+                ("电脑操作已切换为官方 Windows 后端（cua-windows + 本机 helper）", tail)
+            }
+            Provider::UpstreamDefault => (
+                "已撤掉壳对电脑操作的托管，回到组合包默认的 cua-windows",
+                "。上游没有发布它的后端：插件页会显示异常（cua-windows 后端 ENOENT、「系统权限 / 管理可访问的\
+                 应用」面板报 cuaAccess 不可用）。要恢复可用，用托盘菜单「电脑操作：启用官方 Windows 后端」\
+                 或「切换到官方 Cua Driver 提供方」"
+                    .to_string(),
+            ),
         };
-        Ok(format!(
-            "电脑操作提供方已切换为 {spec}。{}{tail}。原文件备份在 {}",
-            ok.join("；"),
-            backup.display()
-        ))
+        if provider == Provider::CuaWindows {
+            if let Some(version) = install::installed_dsh_version() {
+                prune_helpers(&version);
+            }
+        }
+        Ok(format!("{head}。{}{tail}。原文件备份在 {}", ok.join("；"), backup.display()))
     } else {
         Err(format!(
             "部分 profile 切换失败：{}。成功的：{}。原文件备份在 {}",
@@ -654,28 +1382,6 @@ pub fn apply(app: &tauri::AppHandle, spec: &str, restart: bool) -> Result<String
     }
 }
 
-/// 运行时升级后把官方插件对齐到新的 dsh 版本（只动已切换的 profile；尽力而为，
-/// 不阻断升级——对齐失败时 dsh 会按旧版本继续加载或给出兼容性警告）。托管块也按新装的
-/// 组合包重新对齐：共享权限界面的条目 id 若被上游改名，旧块会对不上。
-pub fn repin_after_upgrade(version: &str) {
-    let shared_ui_id = installed_shared_ui_id();
-    for name in target_profiles() {
-        let state = profile_switch_state(&name);
-        if state == SwitchedState::NotSwitched {
-            continue;
-        }
-        let spec = format!("{NATIVE_PLUGIN}@{version}");
-        let result = install::ensure_pnpm_available().and_then(|_| official_plugin_cmd(&name, "add", &spec));
-        match result {
-            Ok(()) => log(&format!("{name}：已随运行时升级对齐 {spec}")),
-            Err(e) => log(&format!("{name}：[warn] 对齐 {spec} 未完成：{e}")),
-        }
-        if state == SwitchedState::Managed {
-            align_and_log(&name, &shared_ui_id, "已随运行时升级");
-        }
-    }
-}
-
 /// 已安装组合包里共享权限界面条目的 id（见 shared_ui_entry_id）；读不到组合包时退回已知值。
 fn installed_shared_ui_id() -> String {
     installed_bundle_patch()
@@ -683,16 +1389,21 @@ fn installed_shared_ui_id() -> String {
         .unwrap_or_else(|| SHARED_UI_ENTRY.to_owned())
 }
 
-/// 把一个 profile 已有的托管块对齐到当前写法。返回是否写盘：块已是现状就不动文件。
-/// 只对齐带托管标记的块——没切换过的 profile 不会经此被写入。
+/// 托管块是否停用了共享权限界面。
+fn block_disables_shared_ui(text: &str) -> bool {
+    block_body(text).is_some_and(|b| b.contains(&format!("'{SHARED_UI_PLUGIN}'")))
+}
+
+/// 把一个 profile 已有的 Cua Driver 托管块对齐到当前写法（用户改过的开关保留）。返回是否
+/// 写盘：块已是现状就不动文件。只动带托管标记的块——没切换过的 profile 不会经此被写入。
 fn align_managed_block(name: &str, shared_ui_id: &str) -> Result<bool, String> {
     let patch = profiles_root().join(name).join("cordis.patch.yml");
     let text = std::fs::read_to_string(&patch)
         .map_err(|e| format!("读取失败（{}）：{e}", patch.display()))?;
-    if !has_block(&text) {
+    let Some(body) = block_body(&text).filter(|_| overlay_mode(&text) == OverlayMode::Driver) else {
         return Ok(false);
-    }
-    let next = upsert_block(&text, shared_ui_id);
+    };
+    let next = upsert_with(&text, &carry_user_toggles(body, &driver_block(newline_of(&text), shared_ui_id)));
     if next == text {
         return Ok(false);
     }
@@ -704,48 +1415,210 @@ fn align_managed_block(name: &str, shared_ui_id: &str) -> Result<bool, String> {
 /// 对齐一个 profile 的托管块并记日志，`context` 说明因何对齐。尽力而为：失败只留日志。
 fn align_and_log(name: &str, shared_ui_id: &str, context: &str) {
     match align_managed_block(name, shared_ui_id) {
-        Ok(true) => {
-            log(&format!("{name}：{context}，覆盖层托管块已对齐到当前写法（停用共享权限界面）"))
-        }
+        Ok(true) => log(&format!("{name}：{context}，覆盖层托管块已对齐到当前写法")),
         Ok(false) => {}
         Err(e) => log(&format!("{name}：[warn] {context}：对齐覆盖层托管块未完成：{e}")),
     }
 }
 
-/// 每轮启动服务前把已切换 profile 的托管块对齐到当前写法：运行时完好的常规启动在
-/// `supervisor::resolve_launch` 里调，自愈 / 首装路径在 `install_runtime_inner` 里调。
-/// 首版切换写入的块只停用了 cua-windows，没停用共享权限界面，插件页照旧报
-/// `Service "cuaAccess" is unavailable`；这里补上，用户不必「还原 → 再切换」。
-/// 这是自动执行的：读不到已安装组合包、或其 patch 里找不到共享权限界面时拿不准条目 id，
-/// 就不动现有块（只动带托管标记的 profile）。
-pub fn refresh_managed_blocks() {
-    if !cfg!(windows) {
-        return;
-    }
-    let managed: Vec<String> = target_profiles()
-        .into_iter()
-        .filter(|name| profile_switch_state(name) == SwitchedState::Managed)
-        .collect();
-    if managed.is_empty() {
-        return;
-    }
-    let id = installed_bundle_patch()
-        .and_then(|p| find_shared_ui_entry_id(&p).map(str::to_owned));
-    let Some(shared_ui_id) = id else {
-        log(&format!(
-            "[cua] 已安装组合包的 patch 里找不到 {SHARED_UI_PLUGIN} 的条目，覆盖层托管块未对齐（{}）",
-            managed.join("、")
-        ));
-        return;
+/// 把 helper 模式 profile 的托管块按 `helper` 重写：`helperPath` 指过去，条目 id 与 `config`
+/// 子行以已安装组合包为准（拿不到时用块里现有的，见 helper_spec；都拿不到是 Err，不写）。
+/// 用户在插件页改过的开关保留。返回是否写盘。
+fn repoint_helper_block(name: &str, helper: &Path) -> Result<bool, String> {
+    let patch = profiles_root().join(name).join("cordis.patch.yml");
+    let text = std::fs::read_to_string(&patch)
+        .map_err(|e| format!("读取失败（{}）：{e}", patch.display()))?;
+    let Some(body) = block_body(&text).filter(|_| overlay_mode(&text) == OverlayMode::Helper) else {
+        return Ok(false);
     };
-    for name in &managed {
-        align_and_log(name, &shared_ui_id, "启动自检");
+    let spec = helper_spec(helper.to_path_buf(), Some(body))?;
+    let next = upsert_helper_block(&text, &spec);
+    if next == text {
+        return Ok(false);
     }
+    runtime::write_atomic(&patch, next.as_bytes())
+        .map(|_| true)
+        .map_err(|e| format!("写入失败（{}）：{e}", patch.display()))
 }
+
+/// 运行时升级后把电脑操作配置对齐到新的 dsh 版本（只动已托管的 profile；尽力而为，
+/// 不阻断升级）：
+///  - Cua Driver 提供方：插件版本对齐到新版本；托管块按新装的组合包重新对齐（共享权限界面
+///    的条目 id 若被上游改名，旧块会对不上）；
+///  - 官方 Windows 后端：helper 与插件同仓同 tag，为新版本重建一份并把 `helperPath` 指过去。
+///    重建失败时保留旧路径（旧 helper 可能仍可用），通知里说明。
+pub fn repin_after_upgrade(app: &tauri::AppHandle, version: &str) {
+    let shared_ui_id = installed_shared_ui_id();
+    // 只在真有 helper 模式的 profile 时才构建
+    let mut helper: Option<Result<PathBuf, String>> = None;
+    let mut failed = None;
+    for name in target_profiles() {
+        match profile_mode(&name) {
+            OverlayMode::Default | OverlayMode::Unmanaged => continue,
+            OverlayMode::Driver => {
+                let spec = format!("{NATIVE_PLUGIN}@{version}");
+                let result = install::ensure_pnpm_available().and_then(|_| official_plugin_cmd(&name, "add", &spec));
+                match result {
+                    Ok(()) => log(&format!("{name}：已随运行时升级对齐 {spec}")),
+                    Err(e) => log(&format!("{name}：[warn] 对齐 {spec} 未完成：{e}")),
+                }
+                align_and_log(&name, &shared_ui_id, "已随运行时升级");
+            }
+            OverlayMode::Helper => {
+                let outcome = match &helper {
+                    Some(done) => done.clone(),
+                    None => {
+                        status::set(app, "正在为新运行时版本按官方源码构建官方 Windows 后端的 helper（需要几分钟）…");
+                        log(&format!("运行时已升级到 v{version}，开始重建 helper（tag dsh-v{version}）"));
+                        let done = ensure_helper(version);
+                        if let Err(e) = &done {
+                            log(&format!("[warn] v{version} 的 helper 重建失败：{e}"));
+                        }
+                        helper = Some(done.clone());
+                        done
+                    }
+                };
+                match outcome {
+                    Ok(exe) => match repoint_helper_block(&name, &exe) {
+                        Ok(true) => log(&format!("{name}：helperPath 已随运行时升级指向 {}", exe.display())),
+                        Ok(false) => {}
+                        Err(e) => log(&format!("{name}：[warn] helperPath 未更新：{e}")),
+                    },
+                    Err(e) => failed = Some(e),
+                }
+            }
+        }
+    }
+    if let Some(e) = failed {
+        crate::notifications::present(
+            app,
+            "电脑操作：helper 未随运行时重建",
+            &format!(
+                "DSH 运行时已升级到 v{version}，但官方 Windows 后端的 helper 没有重建成功，电脑操作暂不可用\
+                 （覆盖层仍指向旧版本）：{e}。托盘菜单「电脑操作：重建官方 Windows 后端的 helper…」可重试"
+            ),
+        );
+    }
+    prune_helpers(version);
+}
+
+/// 每轮启动服务前把已托管 profile 的覆盖层对齐（只动带托管标记的 profile，用户在插件页
+/// 改过的开关原样保留）：
+///  - Cua Driver 块对齐到当前写法（首版块没停用共享权限界面，插件页照旧报
+///    `Service "cuaAccess" is unavailable`，这里补上）；
+///  - helper 块：`helperPath` 指到当前运行时版本的 helper（该 helper 在位才改），条目 id 与
+///    `config` 子行按已安装组合包对齐（块里的 `config` 整个替换组合包那条的，组合包升级后
+///    多出的键得跟上）；两头都不在位时只提醒。
+/// 返回要告知用户的事项（日志由各处自己留）。读不到已安装组合包、或其 patch 里找不到
+/// 共享权限界面时拿不准条目 id，就不动现有块。
+pub fn refresh_managed_blocks() -> Vec<String> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut notes = Vec::new();
+    let shared_ui_id = installed_bundle_patch().and_then(|p| find_shared_ui_entry_id(&p).map(str::to_owned));
+    let current_helper = install::installed_dsh_version().map(|v| helper_exe(&v));
+    for name in target_profiles() {
+        let patch = profiles_root().join(&name).join("cordis.patch.yml");
+        let Ok(text) = std::fs::read_to_string(&patch) else {
+            continue;
+        };
+        match overlay_mode(&text) {
+            OverlayMode::Default | OverlayMode::Unmanaged => continue,
+            OverlayMode::Driver => {
+                let Some(body) = block_body(&text) else { continue };
+                let Some(shared_ui_id) = &shared_ui_id else {
+                    log(&format!(
+                        "[cua] 已安装组合包的 patch 里找不到 {SHARED_UI_PLUGIN} 的条目，覆盖层托管块未对齐（{name}）"
+                    ));
+                    continue;
+                };
+                let canonical = driver_block(newline_of(&text), shared_ui_id);
+                let merged = carry_user_toggles(body, &canonical);
+                if merged != canonical {
+                    notes.push(format!(
+                        "{name}：电脑操作的条目在插件页被手动改过开关，已按你的改动保留。在官方 Cua Driver \
+                         提供方下 cua-windows 与「系统权限 / 管理可访问的应用」面板会报错——要用它们，请点\
+                         托盘菜单「电脑操作：启用官方 Windows 后端」"
+                    ));
+                }
+                if merged != body {
+                    match runtime::write_atomic(&patch, upsert_with(&text, &merged).as_bytes()) {
+                        Ok(()) => {
+                            // 括号里写实际结果：用户手动开着共享权限界面时不能说成「已停用」
+                            let shared_off = top_level_disabled(&merged)
+                                .iter()
+                                .any(|(id, flag)| id.as_str() == shared_ui_id.as_str() && *flag == Some(true));
+                            let outcome = if shared_off { "停用共享权限界面" } else { "你改过的开关保留" };
+                            log(&format!("{name}：启动自检，覆盖层托管块已对齐到当前写法（{outcome}）"));
+                            notes.push(format!("{name}：覆盖层托管块已对齐到当前写法（{outcome}）"));
+                        }
+                        Err(e) => log(&format!(
+                            "{name}：[warn] 启动自检：对齐覆盖层托管块未完成（{}）：{e}",
+                            patch.display()
+                        )),
+                    }
+                }
+            }
+            OverlayMode::Helper => {
+                let Some(body) = block_body(&text) else { continue };
+                let Some(path) = block_helper_path(body) else {
+                    notes.push(format!("{name}：托管块里读不到 helperPath，电脑操作后端未接入；托盘菜单「电脑操作：启用官方 Windows 后端」可重写"));
+                    continue;
+                };
+                // 目标路径：当前运行时版本的 helper 在位就是它（块指着别处，或指着已不在位的
+                // 文件——升级后重建完 / 旧版本被清理 / 配置回滚）；否则是块里现在的路径，只对齐
+                // 条目配置。两处都不在位只提醒。
+                let current = current_helper.as_deref().filter(|c| c.is_file());
+                let target = current.map(Path::to_path_buf).unwrap_or_else(|| path.clone());
+                if !target.is_file() {
+                    notes.push(format!(
+                        "{name}：官方 Windows 后端的 helper 不在位（{}），电脑操作暂不可用。托盘菜单「电脑操作：\
+                         重建官方 Windows 后端的 helper…」可恢复",
+                        path.display()
+                    ));
+                    continue;
+                }
+                let repointed = current.is_some_and(|c| Path::new(&path) != c);
+                match repoint_helper_block(&name, &target) {
+                    Ok(true) => {
+                        let what = if repointed {
+                            log(&format!("{name}：启动自检，helperPath 已指向当前运行时的 helper"));
+                            format!("helperPath 已指向当前运行时版本（{}）", target.display())
+                        } else {
+                            log(&format!("{name}：启动自检，托管块已按已安装组合包对齐 cua-windows 条目的配置"));
+                            "托管块已按已安装组合包对齐（cua-windows 条目的配置）".to_string()
+                        };
+                        notes.push(format!("{name}：官方 Windows 后端的{what}"));
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        log(&format!("{name}：[warn] 启动自检：对齐 helper 托管块未完成：{e}"));
+                        notes.push(format!("{name}：官方 Windows 后端的托管块未对齐（电脑操作配置未改动）：{e}"));
+                    }
+                }
+            }
+        }
+    }
+    notes
+}
+
+/// 自检并把结果告诉用户。每个进程只通知一次：同一轮运行里服务会多次重启，同一条提示
+/// 不必反复弹（日志每次都留）。
+pub fn refresh_and_notify(app: &tauri::AppHandle) {
+    let notes = refresh_managed_blocks();
+    if notes.is_empty() || NOTIFIED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    crate::notifications::present(app, "电脑操作", &notes.join("\n"));
+}
+
+static NOTIFIED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
 
     /// 仿真实 cordis.patch.yml 的形态：文件头注释 + 按 id 覆盖 + insert 列表 + 尾部条目。
     const USER_PATCH: &str = "# Your patch layer for this dsh profile, applied after every bundle layer:\n\
@@ -753,6 +1626,46 @@ mod tests {
                               - id: ui-theme\n  name: \"@deepseek-ai/dsh-client-ui-theme\"\n  config:\n    preference: system\n\
                               - insert:\n    - id: preset-architect\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: architect\n\
                               - id: session-log-deepseek\n  name: \"@deepseek-ai/dsh-session-log-deepseek\"\n  config:\n    enabled: false\n";
+
+    /// 已安装组合包的 patch（隔离用例里落盘的假件），与 0.2.3-alpha.3 真实的
+    /// `dsh-cua-bundle/cordis.patch.yml` 同形：条目嵌在 `- insert:` 下，cua-windows 条目带
+    /// `disabled: !!js …` 与 `config.agentPreset: ptc`，共享权限界面条目 id 为 `ui-cua`。
+    const BUNDLE_PATCH: &str = "- insert:\n    - id: cua-provider-registry\n      name: '@deepseek-ai/dsh-computer-use'\n    \
+                                - id: cua-macos\n      name: '@deepseek-ai/dsh-cua-macos'\n      disabled: !!js process.platform !== 'darwin'\n    \
+                                - id: cua-windows\n      name: '@deepseek-ai/dsh-cua-windows'\n      disabled: !!js process.platform !== 'win32'\n      config:\n        agentPreset: ptc\n    \
+                                - id: ui-cua\n      name: '@deepseek-ai/dsh-cua'\n";
+
+    const VERSION: &str = "0.2.3-alpha.3";
+
+    /// 组合包没给 cua-windows 任何 config 时的托管块输入。
+    fn plain_spec(helper: &Path) -> HelperSpec {
+        HelperSpec { helper: helper.to_path_buf(), id: "cua-windows".into(), config: Vec::new() }
+    }
+
+    /// 与 BUNDLE_PATCH 的 cua-windows 条目一致的托管块输入（id、config 子行同组合包）。
+    fn bundle_spec(helper: &Path) -> HelperSpec {
+        HelperSpec { helper: helper.to_path_buf(), id: "cua-windows".into(), config: vec!["    agentPreset: ptc".into()] }
+    }
+
+    fn helper_patch(helper: &Path) -> String {
+        upsert_helper_block(USER_PATCH, &bundle_spec(helper))
+    }
+
+    /// 用户在插件页把托管块里的开关都打开后的样子（dsh-plugin-manager 只改 `disabled`）。
+    fn toggled(text: &str) -> String {
+        text.replace("disabled: true", "disabled: false")
+    }
+
+    /// 首版切换写入的托管块（2026-12-02 上午那版：只停用 cua-windows）。
+    fn first_release_patch(user: &str) -> String {
+        format!(
+            "{user}\n{BEGIN}\n\
+             - id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  disabled: true\n\
+             - insert:\n    - id: cua-driver-native\n      name: '{NATIVE_PLUGIN}'\n{END}\n"
+        )
+    }
+
+    /* ── 纯函数 ── */
 
     #[test]
     fn upsert_then_remove_restores_original_byte_for_byte() {
@@ -808,18 +1721,16 @@ mod tests {
         let first_release = once.replace("- id: ui-cua\n  name: '@deepseek-ai/dsh-cua'\n  disabled: true\n", "");
         assert!(has_block(&first_release) && !first_release.contains("- id: ui-cua"));
         assert_eq!(upsert_block(&first_release, SHARED_UI_ENTRY), once);
+        assert!(block_disables_shared_ui(&once));
+        assert!(!block_disables_shared_ui(&first_release));
     }
 
     /// 共享权限界面的条目 id 从已安装组合包的 patch 里按包名找，上游改名也跟得上；
     /// 嵌在别的条目 config 里的 id 不算；找不到退回已知值。
     #[test]
     fn shared_ui_entry_id_follows_the_installed_bundle() {
-        const BUNDLE: &str = "- insert:\n    - id: cua-provider-registry\n      name: '@deepseek-ai/dsh-computer-use'\n    \
-                              - id: cua-macos\n      name: '@deepseek-ai/dsh-cua-macos'\n      disabled: !!js process.platform !== 'darwin'\n      \
-                              config:\n        agentPreset: ptc\n    - id: cua-windows\n      name: '@deepseek-ai/dsh-cua-windows'\n    \
-                              - id: ui-cua\n      name: '@deepseek-ai/dsh-cua'\n";
-        assert_eq!(shared_ui_entry_id(BUNDLE), "ui-cua");
-        assert_eq!(shared_ui_entry_id(&BUNDLE.replace("ui-cua", "permission-ui")), "permission-ui");
+        assert_eq!(shared_ui_entry_id(BUNDLE_PATCH), "ui-cua");
+        assert_eq!(shared_ui_entry_id(&BUNDLE_PATCH.replace("ui-cua", "permission-ui")), "permission-ui");
         // 双引号、首键换行写法、以及嵌套 id 的干扰
         assert_eq!(shared_ui_entry_id("-\n  id: \"panels\"\n  name: \"@deepseek-ai/dsh-cua\"\n"), "panels");
         assert_eq!(
@@ -855,6 +1766,236 @@ mod tests {
         assert!(lines[2..lines.len() - 1].join("\n").contains(NATIVE_PLUGIN));
     }
 
+    /// helper 托管块做一件事：给 cua-windows 条目的 config 加 `helperPath`（官方包 README 的接法）。
+    /// 组合包给它的其余 config（`agentPreset`）原样带上——官方 include 整键覆盖 `config`，不带就丢。
+    /// 不停用任何条目——ui-cua 保持组合包默认的启用；路径按 YAML 单引号写，反斜杠原样、
+    /// 单引号加倍；Cua Driver 块原位换成它、再移除后用户内容逐字节还原；CRLF 跟随。
+    #[test]
+    fn helper_block_carries_the_bundle_config_and_adds_helper_path() {
+        let helper = Path::new(r"C:\Users\lome\AppData\Local\dsh-desktop-app-data\cache\cua-helper\0.2.3-alpha.3\win-x64\dsh-cua-windows.exe");
+        let with_block = helper_patch(helper);
+        assert_eq!(
+            block_body(&with_block).unwrap(),
+            concat!(
+                "- id: cua-windows\n",
+                "  name: '@deepseek-ai/dsh-cua-windows'\n",
+                "  config:\n",
+                "    agentPreset: ptc\n",
+                "    helperPath: 'C:\\Users\\lome\\AppData\\Local\\dsh-desktop-app-data\\cache\\cua-helper\\0.2.3-alpha.3\\win-x64\\dsh-cua-windows.exe'\n",
+            )
+        );
+        // 组合包没给 config：块里就只有 helperPath
+        let plain = upsert_helper_block(USER_PATCH, &plain_spec(helper));
+        assert_eq!(
+            block_body(&plain).unwrap(),
+            concat!(
+                "- id: cua-windows\n",
+                "  name: '@deepseek-ai/dsh-cua-windows'\n",
+                "  config:\n",
+                "    helperPath: 'C:\\Users\\lome\\AppData\\Local\\dsh-desktop-app-data\\cache\\cua-helper\\0.2.3-alpha.3\\win-x64\\dsh-cua-windows.exe'\n",
+            )
+        );
+        let block = block_body(&with_block).unwrap();
+        assert!(!block.contains("disabled"), "helper 块不停用任何条目");
+        // 注意 `@deepseek-ai/dsh-cua` 是 `@deepseek-ai/dsh-cua-windows` 的前缀，不能 contains 包名
+        assert!(!block.contains(&format!("- id: {SHARED_UI_ENTRY}")), "ui-cua 保持组合包默认");
+        assert!(!block.contains(&format!("'{SHARED_UI_PLUGIN}'")));
+        assert!(!block.contains(NATIVE_PLUGIN));
+        assert_eq!(block_helper_path(block), Some(helper.to_path_buf()), "读回的路径必须与写入的一致");
+        assert_eq!(overlay_mode(&with_block), OverlayMode::Helper);
+        // Cua Driver 块原位换成 helper 块：块前、块后逐字节不动
+        let driver = upsert_block(USER_PATCH, SHARED_UI_ENTRY);
+        let (b, e) = block_range(&driver).unwrap();
+        let switched = upsert_helper_block(&driver, &bundle_spec(helper));
+        assert_eq!(switched, with_block, "同一位置换块，结果应与直接追加一致");
+        assert!(!block_body(&switched).unwrap().contains("disabled"), "Cua Driver 块里 cua-windows 的 disabled: true 是那种模式的标准写法，不得带进 helper 块把后端关掉");
+        // 用户在 Cua Driver 模式下手动打开过两个条目：换到 helper 模式同样是启用，不需要带
+        assert_eq!(upsert_helper_block(&toggled(&driver), &bundle_spec(helper)), with_block);
+        assert!(switched.starts_with(&driver[..b]) && switched.ends_with(&driver[e..]), "块前、块后逐字节不动");
+        assert_eq!(remove_block(&switched), USER_PATCH);
+        // 重复执行幂等；路径变了（升级后）原位更新，不留第二块
+        assert_eq!(upsert_helper_block(&with_block, &bundle_spec(helper)), with_block);
+        let moved = upsert_helper_block(&with_block, &bundle_spec(Path::new(r"D:\h\dsh-cua-windows.exe")));
+        assert_eq!(moved.matches(BEGIN).count(), 1);
+        assert_eq!(block_helper_path(block_body(&moved).unwrap()), Some(PathBuf::from(r"D:\h\dsh-cua-windows.exe")));
+        // 组合包给条目改了配置（升级后多一个键）：以组合包为准，原位跟上
+        let grown = HelperSpec { config: vec!["    agentPreset: ptc".into(), "    timeoutMs: 30000".into()], ..bundle_spec(helper) };
+        let aligned = upsert_helper_block(&with_block, &grown);
+        assert!(
+            block_body(&aligned).unwrap().contains("    agentPreset: ptc\n    timeoutMs: 30000\n    helperPath: "),
+            "{}",
+            block_body(&aligned).unwrap()
+        );
+        // CRLF 文件：块跟随换行风格，不混入裸 LF
+        let crlf = upsert_helper_block(&USER_PATCH.replace('\n', "\r\n"), &bundle_spec(helper));
+        assert!(!crlf.replace("\r\n", "").contains('\n'));
+        assert_eq!(overlay_mode(&crlf), OverlayMode::Helper);
+        assert_eq!(block_helper_path(block_body(&crlf).unwrap()), Some(helper.to_path_buf()));
+        // 路径里的单引号按 YAML 规则加倍
+        let quoted = Path::new(r"C:\it's\dsh-cua-windows.exe");
+        let text = upsert_helper_block(USER_PATCH, &plain_spec(quoted));
+        assert!(block_body(&text).unwrap().contains("helperPath: 'C:\\it''s\\dsh-cua-windows.exe'"));
+        assert_eq!(block_helper_path(block_body(&text).unwrap()), Some(quoted.to_path_buf()));
+        // 用户名带中文：UTF-8 原样，无需转义
+        let cjk = Path::new(r"C:\Users\张三\cache\cua-helper\0.2.3-alpha.3\win-x64\dsh-cua-windows.exe");
+        assert_eq!(block_helper_path(block_body(&upsert_helper_block(USER_PATCH, &plain_spec(cjk))).unwrap()), Some(cjk.to_path_buf()));
+        // helper 目录固定在运行时根的 cache 下、按运行时版本分目录
+        let exe = helper_exe(VERSION);
+        assert!(exe.to_string_lossy().replace('\\', "/").ends_with("/cache/cua-helper/0.2.3-alpha.3/win-x64/dsh-cua-windows.exe"), "{}", exe.display());
+    }
+
+    /// 从 patch 文本里按包名取条目的 id 与 config 子行（官方 include 整键覆盖 config，托管块
+    /// 得把组合包那份原样带上）。组合包的条目嵌在 `- insert:` 下（缩进 4），子行缩进归一到
+    /// 顶层条目的写法；嵌套更深的保持相对层次；注释与顺序原样。拿不准（行内流式 config、
+    /// 条目没有 id）是 Err，且错误信息不回显配置内容。
+    #[test]
+    fn entry_config_lines_reads_the_bundle_row() {
+        let (id, config) = entry_config_lines(BUNDLE_PATCH, WINDOWS_PLUGIN).unwrap().unwrap();
+        assert_eq!(id, "cua-windows");
+        assert_eq!(config, ["    agentPreset: ptc"], "`disabled: !!js …` 是补丁自己要写的键，不属于 config");
+        // 更深的嵌套、注释、多键：原样、保持顺序与相对缩进；config 第一层的 helperPath 不带
+        let nested = "- insert:\n    - id: cua-windows\n      name: '@deepseek-ai/dsh-cua-windows'\n      config:\n        agentPreset: ptc\n        # 注释\n        limits:\n          maxSteps: 12\n        helperPath: 'C:\\old\\e.exe'\n        timeoutMs: 30000\n    - id: ui-cua\n      name: '@deepseek-ai/dsh-cua'\n";
+        assert_eq!(
+            entry_config_lines(nested, WINDOWS_PLUGIN).unwrap().unwrap(),
+            (
+                "cua-windows".to_string(),
+                vec![
+                    "    agentPreset: ptc".to_string(),
+                    "    # 注释".to_string(),
+                    "    limits:".to_string(),
+                    "      maxSteps: 12".to_string(),
+                    "    timeoutMs: 30000".to_string(),
+                ],
+            )
+        );
+        // 包名必须完全相等：dsh-cua / dsh-cua-macos 是别的条目
+        assert_eq!(entry_config_lines(BUNDLE_PATCH, SHARED_UI_PLUGIN).unwrap().unwrap(), ("ui-cua".to_string(), Vec::new()));
+        assert_eq!(entry_config_lines(BUNDLE_PATCH, "@deepseek-ai/dsh-cua-windows-x").unwrap(), None);
+        assert_eq!(entry_config_lines("", WINDOWS_PLUGIN).unwrap(), None);
+        assert_eq!(entry_config_lines(USER_PATCH, WINDOWS_PLUGIN).unwrap(), None);
+        // 顶层条目、双引号、name 在前 id 在后、id 换行写法都认
+        assert_eq!(
+            entry_config_lines("- name: \"@deepseek-ai/dsh-cua-windows\"\n  id: win\n  config:\n    agentPreset: ptc\n", WINDOWS_PLUGIN)
+                .unwrap()
+                .unwrap(),
+            ("win".to_string(), vec!["    agentPreset: ptc".to_string()])
+        );
+        assert_eq!(
+            entry_config_lines("-\n  id: win\n  name: '@deepseek-ai/dsh-cua-windows'\n  config: {}\n", WINDOWS_PLUGIN).unwrap().unwrap(),
+            ("win".to_string(), Vec::new()),
+            "空映射等同没有 config"
+        );
+        assert_eq!(
+            entry_config_lines("- id: win\n  name: '@deepseek-ai/dsh-cua-windows'\n", WINDOWS_PLUGIN).unwrap().unwrap(),
+            ("win".to_string(), Vec::new()),
+            "没有 config 键"
+        );
+        // 嵌在别的条目 config 里的包名不算
+        assert_eq!(entry_config_lines("- id: x\n  config:\n    name: '@deepseek-ai/dsh-cua-windows'\n", WINDOWS_PLUGIN).unwrap(), None);
+        // CRLF 文本：行尾不带 \r
+        let crlf = entry_config_lines(&BUNDLE_PATCH.replace('\n', "\r\n"), WINDOWS_PLUGIN).unwrap().unwrap();
+        assert_eq!(crlf, ("cua-windows".to_string(), vec!["    agentPreset: ptc".to_string()]));
+        // 拿不准是 Err：config 是行内流式写法（拆不开）；条目没有 id（补丁按 id 找目标）
+        let err = entry_config_lines("- id: win\n  name: '@deepseek-ai/dsh-cua-windows'\n  config: { agentPreset: ptc }\n", WINDOWS_PLUGIN).unwrap_err();
+        assert!(err.contains("行内写法") && !err.contains("agentPreset"), "{err}");
+        let err = entry_config_lines("- name: '@deepseek-ai/dsh-cua-windows'\n  config:\n    agentPreset: ptc\n", WINDOWS_PLUGIN).unwrap_err();
+        assert!(err.contains("没有 id"), "{err}");
+    }
+
+    /// 模式识别看托管块的内容：含官方 Cua Driver 插件名是 Driver，含 helperPath 是 Helper。
+    /// 插件页改写过的块（`disabled` 翻转、END 标记前多出空行——2026-12-02 真机文件就是这样）
+    /// 不影响判断；没有托管块但引用了官方插件是 Unmanaged；都没有是 Default。
+    #[test]
+    fn overlay_modes_are_told_apart_and_toggles_do_not_change_them() {
+        assert_eq!(overlay_mode(USER_PATCH), OverlayMode::Default);
+        assert_eq!(overlay_mode(""), OverlayMode::Default);
+        let driver = upsert_block(USER_PATCH, SHARED_UI_ENTRY);
+        assert_eq!(overlay_mode(&driver), OverlayMode::Driver);
+        // 插件页把两个条目都打开了
+        assert_eq!(overlay_mode(&toggled(&driver)), OverlayMode::Driver);
+        // 插件页重写文件时在块末多出空行（真机文件第 310 行）
+        let rewritten = driver.replace(&format!("      name: '{NATIVE_PLUGIN}'\n{END}"), &format!("      name: '{NATIVE_PLUGIN}'\n\n{END}"));
+        assert!(rewritten != driver);
+        assert_eq!(overlay_mode(&rewritten), OverlayMode::Driver);
+        let helper = helper_patch(Path::new(r"C:\h\dsh-cua-windows.exe"));
+        assert_eq!(overlay_mode(&helper), OverlayMode::Helper);
+        // 插件页开关加在 helper 块的 cua-windows 条目上（setIn 只动 disabled，config 保留）
+        let helper_toggled = helper.replace("  config:\n    helperPath:", "  disabled: false\n  config:\n    helperPath:");
+        assert_eq!(overlay_mode(&helper_toggled), OverlayMode::Helper);
+        let hand_written = format!("{USER_PATCH}- insert:\n    - id: mine\n      name: '{NATIVE_PLUGIN}'\n");
+        assert_eq!(overlay_mode(&hand_written), OverlayMode::Unmanaged);
+        // 带标记但内容两样都不是（被手改过）：拿不准，不动它
+        assert_eq!(overlay_mode(&format!("{USER_PATCH}\n{BEGIN}\n- id: whatever\n{END}\n")), OverlayMode::Default);
+        assert_eq!(overlay_mode(&format!("{hand_written}\n{BEGIN}\n- id: whatever\n{END}\n")), OverlayMode::Unmanaged);
+    }
+
+    /// 启动自检不得撤销用户在插件页改过的开关（2026-12-02：用户手动打开两个条目后被悄悄关回）。
+    /// 只带 `disabled`；条目 id、包名、insert 都以新块为准。块已是标准写法时结果逐字节不变。
+    #[test]
+    fn carry_user_toggles_keeps_manual_switches_and_fixes_structure() {
+        let canonical = driver_block("\n", "ui-cua");
+        assert_eq!(carry_user_toggles(&canonical, &canonical), canonical);
+        let user = toggled(&canonical);
+        assert_eq!(carry_user_toggles(&user, &canonical), user, "用户打开的两个开关要原样保留");
+        // 首版块（没有共享界面那一条）被用户打开过 cua-windows：补上缺的那条，保留用户的开关
+        let first_release = canonical.replace("- id: ui-cua\n  name: '@deepseek-ai/dsh-cua'\n  disabled: true\n", "");
+        let merged = carry_user_toggles(&toggled(&first_release), &canonical);
+        assert!(merged.contains("- id: ui-cua\n  name: '@deepseek-ai/dsh-cua'\n  disabled: true"), "缺的条目按标准写法补上：{merged}");
+        assert!(merged.contains("- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  disabled: false"), "用户的开关保留：{merged}");
+        // 上游给共享界面条目改了名：旧块里那一行的 id 对不上，按新块为准（旧开关作废）；
+        // cua-windows 那一行 id 没变，用户的开关照样保留
+        let renamed = driver_block("\n", "permission-ui");
+        let expected = renamed.replace(
+            "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  disabled: true\n",
+            "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  disabled: false\n",
+        );
+        assert_eq!(carry_user_toggles(&user, &renamed), expected);
+        // CRLF：换行风格不变
+        let crlf_canonical = driver_block("\r\n", "ui-cua");
+        let crlf_user = toggled(&crlf_canonical);
+        assert_eq!(carry_user_toggles(&crlf_user, &crlf_canonical), crlf_user);
+        // 插件页重写后多出的空行等排版差异不属于「开关」，以新块为准
+        let messy = user.replace("- insert:", "\n- insert:");
+        assert_eq!(carry_user_toggles(&messy, &canonical), user, "排版归新块，开关归用户");
+        // 嵌套条目（insert 下）的 disabled 不属于顶层开关，不带
+        let nested = user.replace("      name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'", "      disabled: false\n      name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native'");
+        assert_eq!(carry_user_toggles(&nested, &canonical), user);
+        // helper 块标准写法里没有 disabled 行；用户自己关掉了 cua-windows → 重指向时在条目末尾补上
+        let helper_canonical = helper_block("\n", &bundle_spec(Path::new(r"C:\h\e.exe")));
+        assert_eq!(carry_user_toggles(&helper_canonical, &helper_canonical), helper_canonical);
+        let user_off = helper_canonical.replace("  config:\n", "  disabled: true\n  config:\n");
+        let merged = carry_user_toggles(&user_off, &helper_block("\n", &bundle_spec(Path::new(r"C:\new\e.exe"))));
+        assert_eq!(
+            merged,
+            "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  config:\n    agentPreset: ptc\n    helperPath: 'C:\\new\\e.exe'\n  disabled: true\n"
+        );
+        // 用户把 cua-windows 打开（disabled: false）而标准块默认就是启用：如实带上，不替用户删
+        let user_on = user.replace("- id: ui-cua", "- id: whatever");
+        let merged = carry_user_toggles(&user_on, &canonical);
+        assert!(merged.contains("  disabled: false\n- id: ui-cua\n  name: '@deepseek-ai/dsh-cua'\n  disabled: true\n"), "{merged}");
+    }
+
+    /// 托管块里读不到 helperPath、或块不是 helper 块时不乱认。
+    #[test]
+    fn block_helper_path_only_reads_helper_blocks() {
+        let driver = upsert_block(USER_PATCH, SHARED_UI_ENTRY);
+        assert_eq!(block_helper_path(block_body(&driver).unwrap()), None);
+        assert_eq!(block_helper_path(""), None);
+        assert_eq!(
+            block_helper_path("- id: cua-windows\n  config:\n    helperPath: 'C:\\x\\dsh-cua-windows.exe'\n"),
+            Some(PathBuf::from(r"C:\x\dsh-cua-windows.exe"))
+        );
+    }
+
+    /// `dotnet --list-sdks` 的输出里要有主版本 ≥ 10 的 SDK（官方 helper 目标框架 net10.0）。
+    #[test]
+    fn sdk_detection_needs_major_10_or_later() {
+        assert!(sdk_major_at_least_10("10.0.404 [C:\\Program Files\\dotnet\\sdk]\n"));
+        assert!(sdk_major_at_least_10("8.0.100 [C:\\Program Files\\dotnet\\sdk]\n11.0.0 [C:\\Program Files\\dotnet\\sdk]\n"));
+        assert!(!sdk_major_at_least_10("8.0.100 [C:\\Program Files\\dotnet\\sdk]\n9.0.100 [C:\\Program Files\\dotnet\\sdk]\n"));
+        assert!(!sdk_major_at_least_10(""));
+    }
+
     #[test]
     fn target_profiles_selects_only_cua_bundle_profiles() {
         let dir = std::env::temp_dir().join(format!("dsh-cua-profiles-{}", std::process::id()));
@@ -879,7 +2020,9 @@ mod tests {
     fn provider_names_are_strict() {
         assert_eq!(Provider::parse("cua-driver-native"), Some(Provider::CuaDriverNative));
         assert_eq!(Provider::parse("cua-windows"), Some(Provider::CuaWindows));
+        assert_eq!(Provider::parse("upstream-default"), Some(Provider::UpstreamDefault));
         assert_eq!(Provider::parse("cua-driver"), None);
+        assert_eq!(Provider::parse("restore"), None);
         assert_eq!(Provider::parse(""), None);
     }
 
@@ -890,120 +2033,91 @@ mod tests {
         let hand_written = format!(
             "{USER_PATCH}- insert:\n    - id: mine\n      name: '{NATIVE_PLUGIN}'\n"
         );
-        assert_eq!(switched_state(&hand_written), SwitchedState::Unmanaged);
+        assert_eq!(overlay_mode(&hand_written), OverlayMode::Unmanaged);
         assert_eq!(upsert_block(&hand_written, SHARED_UI_ENTRY), hand_written, "不得改动非本命令写入的条目");
+        assert_eq!(upsert_helper_block(&hand_written, &plain_spec(Path::new(r"C:\h\e.exe"))), hand_written, "helper 块同样不得追加");
         assert!(!has_block(&hand_written));
-        assert_eq!(switched_state(USER_PATCH), SwitchedState::NotSwitched);
-        assert_eq!(switched_state(&upsert_block(USER_PATCH, SHARED_UI_ENTRY)), SwitchedState::Managed);
+        assert_eq!(overlay_mode(USER_PATCH), OverlayMode::Default);
+        assert_eq!(overlay_mode(&upsert_block(USER_PATCH, SHARED_UI_ENTRY)), OverlayMode::Driver);
     }
 
-    /// 首版切换写入的托管块（2026-12-02 上午那版：只停用 cua-windows）。
-    fn first_release_patch(user: &str) -> String {
-        format!(
-            "{user}\n{BEGIN}\n\
-             - id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  disabled: true\n\
-             - insert:\n    - id: cua-driver-native\n      name: '{NATIVE_PLUGIN}'\n{END}\n"
-        )
-    }
-
-    /// 启动自检在隔离的运行时根里走一遍真实路径：已切换的 profile 原位补上「停用共享权限
-    /// 界面」，用户内容与其余 profile 逐字节不动；重复执行幂等；拿不准条目 id 时不动现有块。
-    #[cfg(windows)]
-    #[test]
-    fn startup_refresh_updates_the_first_release_block() {
-        const NAME: &str = "cua_provider::tests::startup_refresh_updates_the_first_release_block";
-        const BUNDLE_PATCH: &str = "- insert:\n    - id: cua-provider-registry\n      name: '@deepseek-ai/dsh-computer-use'\n    \
-                                    - id: cua-macos\n      name: '@deepseek-ai/dsh-cua-macos'\n      disabled: !!js process.platform !== 'darwin'\n    \
-                                    - id: cua-windows\n      name: '@deepseek-ai/dsh-cua-windows'\n    \
-                                    - id: ui-cua\n      name: '@deepseek-ai/dsh-cua'\n";
-        let mk = |p: &Path, text: &str| {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, text).unwrap();
-        };
-        let Some(_) = runtime::tests::isolated_case(NAME, |dir| {
-            let data = runtime::tests::data_base(dir).join("dsh-desktop-app-data");
-            // 自带运行时「在场」的最小假件：ready_root 只看这三个文件是否存在
-            mk(&data.join("node/node.exe"), "");
-            mk(&data.join("node/node_modules/npm/bin/npm-cli.js"), "");
-            mk(&data.join("node/node_modules/@deepseek-ai/dsh/lib/bin.js"), "");
-            mk(
-                &data.join("node/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-cua-bundle/cordis.patch.yml"),
-                BUNDLE_PATCH,
-            );
-            let profiles = data.join("home/profiles");
-            let with_cua = r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-cua-bundle"]}}}"#;
-            mk(&profiles.join("web/package.json"), with_cua);
-            mk(&profiles.join("web/cordis.patch.yml"), &first_release_patch(USER_PATCH));
-            // 同样选了组合包、但从未切换过的 profile：自检不得给它写入
-            mk(&profiles.join("fresh/package.json"), with_cua);
-            mk(&profiles.join("fresh/cordis.patch.yml"), USER_PATCH);
-            // 没选组合包的 profile：与此无关
-            mk(&profiles.join("plain/package.json"), r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}"#);
-            mk(&profiles.join("plain/cordis.patch.yml"), USER_PATCH);
-        }) else {
+    /// 两段文本必须逐字节相等；失败信息只报长度与第一处差异的偏移——真实覆盖层里可能有
+    /// 凭据，断言失败时不能把内容打到输出里。
+    fn same_bytes(a: &str, b: &str, what: &str) {
+        if a == b {
             return;
-        };
-        let patch = |name: &str| {
-            std::fs::read_to_string(runtime::app_home().join("profiles").join(name).join("cordis.patch.yml")).unwrap()
-        };
-        assert_eq!(profile_switch_state("web"), SwitchedState::Managed, "前提：web 已切换且带托管块");
-        let expected = upsert_block(USER_PATCH, SHARED_UI_ENTRY);
-        refresh_managed_blocks();
-        assert_eq!(patch("web"), expected, "旧块原位更新：只多出停用共享权限界面那一条");
-        assert_eq!(patch("fresh"), USER_PATCH, "未切换的 profile 不得被写入");
-        assert_eq!(patch("plain"), USER_PATCH);
-        // 已是现状：重复执行不产生第二个块
-        refresh_managed_blocks();
-        assert_eq!(patch("web"), expected);
-        assert_eq!(patch("web").matches(BEGIN).count(), 1);
-        // 组合包 patch 里找不到共享权限界面（读不到或上游改了写法）：拿不准 id，不动现有块
-        std::fs::write(
-            runtime::app_home().join("profiles/web/cordis.patch.yml"),
-            first_release_patch(USER_PATCH),
-        )
-        .unwrap();
-        let bundle = runtime::dsh_package_dir().unwrap().join("node_modules").join(CUA_BUNDLE).join("cordis.patch.yml");
-        std::fs::write(&bundle, BUNDLE_PATCH.replace("@deepseek-ai/dsh-cua'", "@deepseek-ai/dsh-other'")).unwrap();
-        refresh_managed_blocks();
-        assert_eq!(patch("web"), first_release_patch(USER_PATCH), "拿不准条目 id 时不得改动现有块");
-        // 上游给条目改了名：已切换的块跟着改
-        std::fs::write(&bundle, BUNDLE_PATCH.replace("ui-cua", "permission-ui")).unwrap();
-        refresh_managed_blocks();
-        assert_eq!(patch("web"), upsert_block(USER_PATCH, "permission-ui"));
-        assert!(!block_disables_shared_ui(&first_release_patch(USER_PATCH)));
-        assert!(block_disables_shared_ui(&patch("web")));
+        }
+        let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+        panic!("{what}：不一致（{} 字节 vs {} 字节，第一处差异在第 {at} 字节）", a.len(), b.len());
     }
 
-    /// 对真实覆盖层的副本做一次往返（默认忽略；设 DSH_TEST_CUA_PATCH 指向 cordis.patch.yml
-    /// 的副本路径后 `cargo test -- --ignored` 运行）。原文件没有托管块：追加后原内容逐字节
-    /// 不动、只在末尾多出托管块，移除后逐字节还原。原文件已有旧块的（首版切换写入的机器）：
-    /// 块前、块后的内容逐字节不动，只是块被原位换成当前写法。结果另存为 `<副本>.with-block`
-    /// 供人工比对。
+    /// 对真实覆盖层的副本做往返（默认忽略；设 DSH_TEST_CUA_PATCH 指向 cordis.patch.yml
+    /// 的副本路径后 `cargo test -- --ignored` 运行）：① 当前模式下原位对齐 / 重指向；
+    /// ② 切到官方 Windows 后端（真机要走的路）——原位换块。两种都要求：块前、块后的
+    /// 用户内容逐字节不动，移除块后与「移除旧块」逐字节一致。原文件没有托管块时：追加后
+    /// 原内容不动、移除后逐字节还原。结果另存为 `<副本>.with-*` 供人工比对（只在临时目录）。
     #[test]
     #[ignore = "需要 DSH_TEST_CUA_PATCH 指向真实 cordis.patch.yml 的副本路径"]
     fn roundtrip_on_real_patch_copy() {
         let path = std::env::var("DSH_TEST_CUA_PATCH").expect("DSH_TEST_CUA_PATCH");
         let original = std::fs::read_to_string(&path).unwrap();
-        let with_block = upsert_block(&original, SHARED_UI_ENTRY);
-        if let Some((b, e)) = block_range(&original) {
-            assert!(with_block.starts_with(&original[..b]), "块之前的内容必须原样保留");
-            assert!(with_block.ends_with(&original[e..]), "块之后的内容必须原样保留");
-            assert_eq!(remove_block(&with_block), remove_block(&original), "移除后应与「移除旧块」逐字节一致");
+        let helper = Path::new(r"C:\Users\lome\AppData\Local\dsh-desktop-app-data\cache\cua-helper\0.2.3-alpha.3\win-x64\dsh-cua-windows.exe");
+        let check = |processed: &str, what: &str| {
+            if let Some((b, e)) = block_range(&original) {
+                same_bytes(&processed[..b.min(processed.len())], &original[..b], &format!("{what}：块之前的内容"));
+                assert!(processed.ends_with(&original[e..]), "{what}：块之后的内容必须原样保留");
+                same_bytes(&remove_block(processed), &remove_block(&original), &format!("{what}：移除块后"));
+            } else {
+                assert!(processed.len() > original.len(), "{what}：应当多出托管块");
+                assert!(processed.starts_with(original.trim_end_matches(['\n', '\r'])), "{what}：原内容必须原样保留");
+                same_bytes(&remove_block(processed), &original, &format!("{what}：移除块后"));
+            }
+        };
+        // 与真机切换走同一条路：条目 id 与 config 子行取自已安装组合包（读不到才退用现有块）
+        let spec = helper_spec(helper.to_path_buf(), block_body(&original)).expect("读得到已安装组合包里 cua-windows 的条目配置");
+        println!("组合包给 cua-windows 的条目：id={}，config 子行 {:?}", spec.id, spec.config);
+        let (aligned, what) = if overlay_mode(&original) == OverlayMode::Helper {
+            (upsert_helper_block(&original, &spec), "helper 块重指向")
         } else {
-            assert!(with_block.len() > original.len());
-            assert!(with_block.starts_with(original.trim_end_matches(['\n', '\r'])), "原内容必须原样保留");
-            assert_eq!(remove_block(&with_block), original, "移除后必须逐字节还原");
-        }
-        assert_eq!(upsert_block(&with_block, SHARED_UI_ENTRY), with_block, "对真实文件重复执行必须幂等");
-        std::fs::write(format!("{path}.with-block"), &with_block).unwrap();
+            (upsert_block(&original, SHARED_UI_ENTRY), "Cua Driver 块对齐")
+        };
+        check(&aligned, what);
+        assert_eq!(overlay_mode(&original), overlay_mode(&aligned), "模式不变");
+        let windows = upsert_helper_block(&original, &spec);
+        check(&windows, "切到官方 Windows 后端");
+        assert_eq!(overlay_mode(&windows), OverlayMode::Helper);
+        assert_eq!(block_helper_path(block_body(&windows).unwrap()), Some(helper.to_path_buf()));
         println!(
-            "真实覆盖层往返通过：原 {} 字节 → 处理后 {} 字节（相差 {} 字节），原文件{}托管块",
+            "真实覆盖层往返通过：原 {} 字节（模式 {:?}）→ {what} {} 字节 → 官方 Windows 后端 {} 字节",
             original.len(),
-            with_block.len(),
-            with_block.len() as i64 - original.len() as i64,
-            if has_block(&original) { "已带旧" } else { "不带" }
+            overlay_mode(&original),
+            aligned.len(),
+            windows.len()
         );
+        // 托管块只有条目 id / 包名 / 组合包给的 config 子行 / helperPath，可以看
+        println!("切换后的托管块：\n{}", block_body(&windows).unwrap());
+        std::fs::write(format!("{path}.with-aligned"), &aligned).unwrap();
+        std::fs::write(format!("{path}.with-windows"), &windows).unwrap();
     }
+
+    /// 还原类文案必须写明后果（上游没发布后端，回去后不可用），不能读起来像「修回去」；
+    /// 切换文案要说清插件页的两个面板会被停用，免得用户以为切换「少装了东西」；
+    /// helper 模式的文案要说清两个面板随之可用、另一个提供方会被卸载。
+    #[test]
+    fn confirm_body_states_consequences() {
+        let native = confirm_body(Provider::CuaDriverNative);
+        assert!(native.contains("Cua Driver") && native.contains("中断"), "{native}");
+        assert!(native.contains("停用") && native.contains("系统权限"), "{native}");
+        let windows = confirm_body(Provider::CuaWindows);
+        assert!(windows.contains("官方 Windows 后端") && windows.contains("系统权限") && windows.contains("中断"), "{windows}");
+        assert!(windows.contains("随之可用") && windows.contains("互斥"), "{windows}");
+        assert!(!windows.contains("停用"), "helper 模式不停用任何条目：{windows}");
+        let back = confirm_body(Provider::UpstreamDefault);
+        assert!(back.contains("不可用") && back.contains("中断"), "{back}");
+        assert!(back.contains("没有发布"), "回去的路要写明后果：{back}");
+    }
+
+    /* ── 子进程 ── */
 
     /// run_logged 超时必须终止整棵进程树并返回错误，而不是无限等待。
     /// isolated_case 把运行时根与日志重定向进临时目录，不碰真实应用数据。
@@ -1049,7 +2163,8 @@ mod tests {
         assert!(install::failure_summary(&"x".repeat(1000)).chars().count() <= 401);
     }
 
-    /// 子进程以「访问被拒」失败时，Outcome 要如实标出 access_refused（判定看全文）。
+    /// 子进程以「访问被拒」失败时，Outcome 要如实标出 access_refused（判定看全文）；
+    /// stdout 原样带回（查 SDK 版本用）。
     #[cfg(windows)]
     #[test]
     fn run_logged_flags_an_access_refused_failure() {
@@ -1067,17 +2182,381 @@ mod tests {
         c.args(["/C", "echo no such package 1>&2 & exit /b 1"]);
         let o = run_logged(&mut c, Duration::from_secs(20)).unwrap();
         assert!(!o.success && !o.access_refused, "{:?}", o.stderr_tail);
+        // stdout 与 stderr 各归各位
+        let mut c = Command::new("cmd");
+        c.args(["/C", "echo 10.0.404 [sdk] & echo warning X 1>&2 & exit /b 0"]);
+        let o = run_logged(&mut c, Duration::from_secs(20)).unwrap();
+        assert!(o.success);
+        assert_eq!(o.stdout.trim(), "10.0.404 [sdk]");
+        assert!(o.stderr_tail.contains("warning X"), "{:?}", o.stderr_tail);
     }
 
-    /// 还原文案必须写明后果（上游没发布后端，还原后不可用），不能读起来像「修回去」；
-    /// 切换文案要说清插件页的两个面板会被停用，免得用户以为切换「少装了东西」。
+    /* ── 隔离的运行时根（isolated_case 在子进程里重跑同名测试，运行时根与日志都在临时目录） ── */
+
+    /// 自带运行时「在场」的最小假件（ready_root 只看三个文件）、已安装 dsh 的版本、组合包 patch；
+    /// profile `web`（被测）、`fresh`（同样选了组合包、未托管）、`plain`（没选组合包）。
+    #[cfg(windows)]
+    fn isolated_cua_setup(name: &str) -> Option<PathBuf> {
+        runtime::tests::isolated_case(name, |dir| {
+            let mk = |p: &Path, text: &str| {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, text).unwrap();
+            };
+            let data = runtime::tests::data_base(dir).join("dsh-desktop-app-data");
+            mk(&data.join("node/node.exe"), "");
+            mk(&data.join("node/node_modules/npm/bin/npm-cli.js"), "");
+            mk(&data.join("node/node_modules/@deepseek-ai/dsh/lib/bin.js"), "");
+            mk(
+                &data.join("node/node_modules/@deepseek-ai/dsh/package.json"),
+                r#"{"name":"@deepseek-ai/dsh","version":"0.2.3-alpha.3"}"#,
+            );
+            mk(
+                &data.join("node/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-cua-bundle/cordis.patch.yml"),
+                BUNDLE_PATCH,
+            );
+            let profiles = data.join("home/profiles");
+            let with_cua = r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-cua-bundle"]}}}"#;
+            mk(&profiles.join("web/package.json"), with_cua);
+            mk(&profiles.join("web/cordis.patch.yml"), USER_PATCH);
+            mk(&profiles.join("fresh/package.json"), with_cua);
+            mk(&profiles.join("fresh/cordis.patch.yml"), USER_PATCH);
+            mk(&profiles.join("plain/package.json"), r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}"#);
+            mk(&profiles.join("plain/cordis.patch.yml"), USER_PATCH);
+        })
+    }
+
+    #[cfg(windows)]
+    fn profile_patch(name: &str) -> String {
+        std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml")).unwrap()
+    }
+
+    #[cfg(windows)]
+    fn write_profile(name: &str, text: &str) {
+        std::fs::write(profiles_root().join(name).join("cordis.patch.yml"), text).unwrap();
+    }
+
+    #[cfg(windows)]
+    fn write_bundle(text: &str) {
+        std::fs::write(
+            runtime::dsh_package_dir().unwrap().join("node_modules").join(CUA_BUNDLE).join("cordis.patch.yml"),
+            text,
+        )
+        .unwrap();
+    }
+
+    #[cfg(windows)]
+    fn make_helper(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "fake").unwrap();
+    }
+
+    /// 启动自检在隔离的运行时根里走真实路径。Cua Driver 块：首版块原位补上「停用共享权限
+    /// 界面」，用户内容与其余 profile 逐字节不动；重复执行幂等；拿不准条目 id 时不动现有块；
+    /// 上游改名后跟着改；**用户在插件页改过的开关原样保留并告知**（2026-12-02 教训）。
+    #[cfg(windows)]
     #[test]
-    fn confirm_body_states_consequences() {
-        let native = confirm_body(Provider::CuaDriverNative);
-        assert!(native.contains("Cua Driver") && native.contains("中断"), "{native}");
-        assert!(native.contains("停用") && native.contains("系统权限"), "{native}");
-        let back = confirm_body(Provider::CuaWindows);
-        assert!(back.contains("还原") && back.contains("不可用") && back.contains("中断"), "{back}");
-        assert!(back.contains("随之恢复"), "{back}");
+    fn startup_refresh_updates_the_first_release_block() {
+        const NAME: &str = "cua_provider::tests::startup_refresh_updates_the_first_release_block";
+        let Some(_) = isolated_cua_setup(NAME) else {
+            return;
+        };
+        assert_eq!(profile_mode("web"), OverlayMode::Default, "前提：隔离环境里 web 起始为组合包默认");
+        assert!(!any_profile_managed());
+        assert!(refresh_managed_blocks().is_empty(), "未托管的 profile 不产生提示、不写盘");
+        assert_eq!(profile_patch("web"), USER_PATCH);
+
+        // ① 首版块：补上停用共享权限界面那一条，用户内容不动
+        write_profile("web", &first_release_patch(USER_PATCH));
+        let notes = refresh_managed_blocks();
+        let expected = upsert_block(USER_PATCH, SHARED_UI_ENTRY);
+        assert_eq!(profile_patch("web"), expected, "旧块原位更新：只多出停用共享权限界面那一条");
+        assert_eq!(profile_patch("fresh"), USER_PATCH, "未切换的 profile 不得被写入");
+        assert_eq!(profile_patch("plain"), USER_PATCH);
+        assert_eq!(notes, vec!["web：覆盖层托管块已对齐到当前写法（停用共享权限界面）".to_string()]);
+        assert!(any_profile_managed());
+        assert!(refresh_managed_blocks().is_empty(), "已是现状：重复执行不产生第二个块，也不再有提示");
+        assert_eq!(profile_patch("web"), expected);
+
+        // ② 用户在插件页手动打开两个条目（真机：disabled 被原位改成 false）——不得改回，要告知
+        let user_file = toggled(&expected);
+        write_profile("web", &user_file);
+        let notes = refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), user_file, "用户改过的开关不得被改回");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with("web：") && notes[0].contains("已按你的改动保留") && notes[0].contains("启用官方 Windows 后端"),
+            "{}",
+            notes[0]
+        );
+        // 插件页重写后在块末多出空行：排版归标准块，开关仍归用户；提示里如实写「开关保留」
+        write_profile(
+            "web",
+            &user_file.replace(&format!("      name: '{NATIVE_PLUGIN}'\n{END}"), &format!("      name: '{NATIVE_PLUGIN}'\n\n{END}")),
+        );
+        let notes = refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), user_file);
+        assert!(
+            notes.iter().any(|n| n.contains("已对齐到当前写法（你改过的开关保留）")),
+            "{notes:?}"
+        );
+        assert!(notes.iter().all(|n| !n.contains("停用共享权限界面")), "用户开着面板时不能说成已停用：{notes:?}");
+
+        // ③ 组合包 patch 里找不到共享权限界面（读不到或上游改了写法）：拿不准 id，不动现有块
+        write_profile("web", &first_release_patch(USER_PATCH));
+        write_bundle(&BUNDLE_PATCH.replace("@deepseek-ai/dsh-cua'", "@deepseek-ai/dsh-other'"));
+        refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), first_release_patch(USER_PATCH), "拿不准条目 id 时不得改动现有块");
+
+        // ④ 上游给条目改了名：已切换的块跟着改
+        write_bundle(&BUNDLE_PATCH.replace("ui-cua", "permission-ui"));
+        refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), upsert_block(USER_PATCH, "permission-ui"));
+        assert!(!block_disables_shared_ui(&first_release_patch(USER_PATCH)));
+        assert!(block_disables_shared_ui(&profile_patch("web")));
+        assert_eq!(profile_patch("fresh"), USER_PATCH);
+    }
+
+    /// helper 模式的启动自检：块指向的 helper 不在 → 只提醒不改；当前运行时版本的 helper 在位而块
+    /// 指着别处（升级后重建完）→ 原位重指向，用户在条目上加的 `disabled` 保留；已是现状不写盘。
+    /// 条目配置按已安装组合包对齐（官方 include 整键覆盖 config：组合包给的 `agentPreset` 与新加
+    /// 的键都得跟上）；拿不准（行内流式 config）就不写并说明；组合包里找不到该条目时退用块里
+    /// 现有的配置。不再被引用的旧版本 helper 由 prune_helpers 清理，仍被引用的与当前版本的保留。
+    #[cfg(windows)]
+    #[test]
+    fn startup_refresh_repoints_the_helper_block() {
+        const NAME: &str = "cua_provider::tests::startup_refresh_repoints_the_helper_block";
+        let Some(_) = isolated_cua_setup(NAME) else {
+            return;
+        };
+        let current = helper_exe(VERSION);
+        let gone = Path::new(r"C:\gone\cache\cua-helper\0.2.2-rc.5\win-x64\dsh-cua-windows.exe");
+        // ① helper 不在位：只提醒
+        write_profile("web", &helper_patch(gone));
+        let notes = refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), helper_patch(gone), "helper 不在位时不得改文件");
+        assert!(
+            notes.iter().any(|n| n.starts_with("web：") && n.contains("不在位") && n.contains("重建官方 Windows 后端的 helper")),
+            "{notes:?}"
+        );
+        assert_eq!(profile_mode("web"), OverlayMode::Helper);
+        assert_eq!(current_mode(), Some(OverlayMode::Helper));
+        assert!(helper_out_of_date(), "helper 缺失时托盘应给出「重建」");
+        assert!(any_profile_managed(), "已托管（哪怕 helper 缺失）不再提示「后端缺失」");
+
+        // ② 当前版本的 helper 就位（升级后重建完）：重指向
+        make_helper(&current);
+        let notes = refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), helper_patch(&current));
+        assert!(notes.iter().any(|n| n.starts_with("web：") && n.contains("已指向当前运行时版本")), "{notes:?}");
+        assert_eq!(profile_patch("fresh"), USER_PATCH, "未托管的 profile 不得被写入");
+        assert!(!helper_out_of_date());
+        assert!(refresh_managed_blocks().is_empty(), "已指向且在位：不再有提示");
+        assert_eq!(profile_patch("web"), helper_patch(&current));
+
+        // ③ 用户在插件页关掉了 cua-windows（条目上加了 disabled: true）：重指向时保留这个取舍
+        let off = helper_patch(gone).replace("  config:\n", "  disabled: true\n  config:\n");
+        write_profile("web", &off);
+        refresh_managed_blocks();
+        let text = profile_patch("web");
+        assert!(text.contains(&format!("    helperPath: '{}'\n  disabled: true\n", current.display())), "{text}");
+        assert_eq!(overlay_mode(&text), OverlayMode::Helper);
+        // 用户自己关掉的条目，壳不替他打开
+        assert!(!helper_out_of_date());
+
+        // ④ 清理旧版本 helper：被 profile 引用的与当前版本的保留，其余删掉
+        let helpers = runtime::runtime_root().join("cache/cua-helper");
+        let old = helpers.join("0.2.2-rc.5/win-x64/dsh-cua-windows.exe");
+        make_helper(&old);
+        let stale = helpers.join("0.2.1/win-x64/dsh-cua-windows.exe");
+        make_helper(&stale);
+        let mk_profile = |name: &str| {
+            let dir = profiles_root().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("package.json"),
+                r#"{"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-cua-bundle"]}}}"#,
+            )
+            .unwrap();
+        };
+        mk_profile("old");
+        write_profile("old", &helper_patch(&old));
+        prune_helpers(VERSION);
+        assert!(!stale.parent().unwrap().exists(), "没人引用的旧版本要清掉");
+        assert!(old.is_file() && current.is_file(), "被引用的与当前版本的保留");
+        // 引用换一种写法（正斜杠、大小写不同——手改过的路径）同样算被引用
+        let spelled = old.display().to_string().replace('\\', "/").to_uppercase();
+        write_profile("old", &helper_patch(Path::new(&spelled)));
+        prune_helpers(VERSION);
+        assert!(old.is_file(), "路径写法不同也算被引用：{spelled}");
+        write_profile("old", &helper_patch(&current));
+        prune_helpers(VERSION);
+        assert!(!old.is_file(), "不再被引用后清掉");
+        assert!(current.is_file());
+
+        // ⑤ 块还是旧写法（没带组合包给的 agentPreset——比如升级时没来得及重建）：按已安装组合包
+        //    对齐条目配置；少了它，合成时 cua-windows 就不挂在对应的预设下
+        write_profile("web", &upsert_helper_block(USER_PATCH, &plain_spec(&current)));
+        let notes = refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), helper_patch(&current), "条目配置按已安装组合包补齐");
+        assert!(notes.iter().any(|n| n.starts_with("web：") && n.contains("已按已安装组合包对齐")), "{notes:?}");
+        assert!(refresh_managed_blocks().is_empty(), "已对齐：不再有提示");
+
+        // ⑥ 组合包给 cua-windows 多了一个键：跟上；用户关掉的 cua-windows 仍关着
+        write_profile("web", &helper_patch(&current).replace("  config:\n", "  disabled: true\n  config:\n"));
+        write_bundle(&BUNDLE_PATCH.replace("        agentPreset: ptc\n    - id: ui-cua", "        agentPreset: ptc\n        maxSteps: 12\n    - id: ui-cua"));
+        refresh_managed_blocks();
+        let text = profile_patch("web");
+        assert!(text.contains("    agentPreset: ptc\n    maxSteps: 12\n    helperPath: "), "{text}");
+        assert!(text.contains(&format!("    helperPath: '{}'\n  disabled: true\n", current.display())), "用户关掉的开关保留：{text}");
+        write_bundle(BUNDLE_PATCH);
+
+        // ⑦ 拿不准就不写并说明：组合包把 config 写成了行内流式
+        let before = profile_patch("web");
+        write_bundle(&BUNDLE_PATCH.replace("      config:\n        agentPreset: ptc\n    - id: ui-cua", "      config: { agentPreset: ptc }\n    - id: ui-cua"));
+        let notes = refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), before, "拿不准条目配置时不得改文件");
+        assert!(notes.iter().any(|n| n.starts_with("web：") && n.contains("未对齐") && n.contains("行内写法")), "{notes:?}");
+        write_bundle(BUNDLE_PATCH);
+        refresh_managed_blocks();
+        assert!(refresh_managed_blocks().is_empty(), "对齐之后不再有提示");
+
+        // ⑧ 组合包里找不到 cua-windows 条目（上游改了包名）：读不到新的，退用块里现有的 id 与配置
+        write_profile("web", &helper_patch(gone));
+        write_bundle(&BUNDLE_PATCH.replace("dsh-cua-windows", "dsh-cua-windows-v2"));
+        refresh_managed_blocks();
+        assert_eq!(profile_patch("web"), helper_patch(&current), "退用现有块里的配置重指向，agentPreset 不丢");
+        write_bundle(BUNDLE_PATCH);
+        // ①～⑧ 之后未托管的 profile 始终没被写过
+        assert_eq!(profile_patch("fresh"), USER_PATCH);
+    }
+
+    /// 假运行器：记录每条命令；`dotnet --list-sdks` 报给定的 SDK 列表、`git --version` 正常；
+    /// `git clone` 造出源码目录、`sparse-checkout set` 造出工程文件、`dotnet publish` 在
+    /// --output 目录里造出主程序与一个伴生文件。
+    #[cfg(windows)]
+    fn fake_runner(sdks: &'static str) -> (Arc<Mutex<Vec<Vec<String>>>>, impl Fn(&mut Command, Duration) -> Result<Outcome, String>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorder = Arc::clone(&calls);
+        let run = move |c: &mut Command, _cap: Duration| -> Result<Outcome, String> {
+            let program = c.get_program().to_string_lossy().to_string();
+            let dotnet = program.rsplit(['\\', '/']).next().is_some_and(|p| p == "dotnet" || p == "dotnet.exe");
+            let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+            recorder.lock().unwrap().push(args.clone());
+            let mut stdout = String::new();
+            let outcome = (|| -> Result<(), String> {
+                let git = program == "git";
+                match (dotnet, args.first().map(String::as_str)) {
+                    (true, Some("--list-sdks")) => stdout.push_str(sdks),
+                    // git -c core.longpaths=true clone --depth 1 … <src>
+                    _ if git && args.iter().any(|a| a == "clone") => {
+                        std::fs::create_dir_all(Path::new(args.last().unwrap()).join(".git")).unwrap();
+                    }
+                    // git -C <src> sparse-checkout set <dir>
+                    _ if git && args.iter().any(|a| a == "sparse-checkout") => {
+                        assert_eq!(args[0], "-C");
+                        assert_eq!(args[2..4], ["sparse-checkout", "set"]);
+                        let project = Path::new(&args[1]).join(&args[4]).join("entry").join("CuaWindows.csproj");
+                        std::fs::create_dir_all(project.parent().unwrap()).unwrap();
+                        std::fs::write(&project, "<Project/>").unwrap();
+                    }
+                    _ if git && args.first().map(String::as_str) == Some("--version") => {
+                        stdout.push_str("git version 2.56.0.windows.4\n");
+                    }
+                    (true, Some("publish")) => {
+                        assert!(
+                            c.get_current_dir().unwrap().to_string_lossy().replace('\\', "/").ends_with(UPSTREAM_PACKAGE),
+                            "须在包目录执行：{:?}",
+                            c.get_current_dir()
+                        );
+                        let out = Path::new(&args[args.iter().position(|a| a == "--output").unwrap() + 1]);
+                        std::fs::create_dir_all(out).unwrap();
+                        std::fs::write(out.join(HELPER_EXE), "MZ-fake").unwrap();
+                        std::fs::write(out.join("dsh-cua-windows.dll"), "fake").unwrap();
+                    }
+                    _ => return Err(format!("测试没有预期这条命令：{program} {args:?}")),
+                }
+                Ok(())
+            })();
+            Ok(Outcome {
+                success: outcome.is_ok(),
+                stdout,
+                stderr_tail: outcome.clone().err().unwrap_or_default(),
+                access_refused: false,
+            })
+        };
+        (calls, run)
+    }
+
+    /// 构建按官方步骤走：查 .NET SDK → 查 git → 克隆（官方仓库、同版本 tag、稀疏、不带 blob）→
+    /// 稀疏检出只取 helper 所在包的 native 目录 → 在包目录执行与官方包
+    /// `scripts.build:native:x64` 逐项一致的 `dotnet publish`（只换输出目录）→ 产物整目录就位 →
+    /// 构建目录清掉。已在位时什么都不跑。没有 .NET 10 SDK 时说清缺什么、不落任何文件。
+    #[cfg(windows)]
+    #[test]
+    fn build_helper_follows_the_official_steps_then_places_and_cleans() {
+        const NAME: &str = "cua_provider::tests::build_helper_follows_the_official_steps_then_places_and_cleans";
+        let Some(_) = runtime::tests::isolated_case(NAME, |_| {}) else {
+            return;
+        };
+        let (recorded, run) = fake_runner("8.0.100 [C:\\Program Files\\dotnet\\sdk]\n10.0.404 [C:\\Program Files\\dotnet\\sdk]\n");
+        let exe = ensure_helper_with(VERSION, &run).unwrap();
+        assert_eq!(exe, helper_exe(VERSION));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ-fake");
+        assert!(exe.parent().unwrap().join("dsh-cua-windows.dll").is_file(), "产物整目录就位，不只主程序");
+        let build_root = runtime::runtime_root().join("cache").join("cua-helper-build");
+        let left: Vec<String> = std::fs::read_dir(&build_root)
+            .map(|it| it.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "构建目录（含中间产物）必须清掉：{left:?}");
+        let calls = recorded.lock().unwrap().clone();
+        assert_eq!(calls.len(), 5, "{calls:?}");
+        assert_eq!(calls[0], ["--list-sdks"]);
+        assert_eq!(calls[1], ["--version"]);
+        let clone = &calls[2];
+        assert_eq!(clone[..3], ["-c", "core.longpaths=true", "clone"], "长路径：克隆后的 .NET 构建产物会超过 MAX_PATH");
+        for flag in ["--depth", "--branch", "--single-branch", "--filter=blob:none", "--sparse"] {
+            assert!(clone.iter().any(|a| a == flag), "{flag} 不在克隆参数里：{clone:?}");
+        }
+        let branch = clone.iter().position(|a| a == "--branch").unwrap();
+        assert_eq!(clone[branch + 1], format!("dsh-v{VERSION}"), "源码版本必须与运行时同版本");
+        assert!(clone.iter().any(|a| a == UPSTREAM_REPO));
+        assert_eq!(calls[3][2..], ["sparse-checkout", "set", "packages/experimental/cua-windows/native"]);
+        let publish = &calls[4];
+        let out = publish.iter().position(|a| a == "--output").unwrap();
+        assert_eq!(
+            publish[..=out],
+            ["publish", "native/entry/CuaWindows.csproj", "--configuration", "Release", "--runtime", "win-x64", "--self-contained", "true", "--output"],
+            "与官方包 scripts.build:native:x64 逐项一致"
+        );
+        assert_eq!(publish[out + 2..], ["-p:EnableWindowsTargeting=true"]);
+        assert!(publish[out + 1].replace('\\', "/").contains("/cua-helper-build/"), "输出先落在构建目录，成功后才就位");
+
+        // 已在位：不再运行任何命令
+        assert_eq!(ensure_helper_with(VERSION, &run).unwrap(), exe);
+        assert_eq!(recorded.lock().unwrap().len(), 5);
+
+        // 没有 .NET 10 SDK：说清缺什么，不落任何文件、不往下走
+        std::fs::remove_dir_all(exe.parent().unwrap()).unwrap();
+        let (calls, run) = fake_runner("8.0.100 [C:\\Program Files\\dotnet\\sdk]\n9.0.100 [C:\\Program Files\\dotnet\\sdk]\n");
+        let err = ensure_helper_with(VERSION, &run).unwrap_err();
+        assert!(err.contains(".NET 10") && err.contains("已试"), "{err}");
+        assert!(!exe.parent().unwrap().exists());
+        assert!(std::fs::read_dir(&build_root).map(|mut it| it.next().is_none()).unwrap_or(true), "缺 SDK 时不该留下构建目录");
+        let seen = calls.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2, "PATH 上的 dotnet 与固定位置各试一次：{seen:?}");
+        // git 不可用：同样到此为止
+        let (calls, run) = fake_runner("10.0.404 [C:\\Program Files\\dotnet\\sdk]\n");
+        let no_git = move |c: &mut Command, cap: Duration| {
+            if c.get_program() == "git" {
+                Ok(Outcome { success: false, stdout: String::new(), stderr_tail: String::new(), access_refused: false })
+            } else {
+                run(c, cap)
+            }
+        };
+        let err = ensure_helper_with(VERSION, &no_git).unwrap_err();
+        assert!(err.contains("git"), "{err}");
+        let seen = calls.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1, "git 不可用时查完 SDK 就该停，不往下克隆：{seen:?}");
+        assert!(std::fs::read_dir(&build_root).map(|mut it| it.next().is_none()).unwrap_or(true), "git 不可用时不该留下构建目录");
     }
 }

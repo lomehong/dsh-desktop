@@ -476,6 +476,21 @@ fn spec_for_remote(ctx: &MenuContext) -> MenuSpec {
     }
 }
 
+/// 托盘「电脑操作」入口（v0.1.94）：线程内执行切换，流程自带任务确认框与服务停启（helper
+/// 缺失时先按官方源码构建，要几分钟，期间服务照常运行）。结果走应用通知：失败时服务多半
+/// 已重启成功，不能用 status::fail 把加载页标成「服务异常」。
+fn run_cua_provider(app: &tauri::AppHandle, spec: &'static str, failure_title: &'static str) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        match crate::cua_provider::apply(&handle, spec, true) {
+            Ok(msg) => crate::notifications::present(&handle, "电脑操作", &msg),
+            Err(e) => crate::notifications::present(&handle, failure_title, &e),
+        }
+        // 菜单条目随切换结果变化
+        crate::tray::rebuild(&handle);
+    });
+}
+
 /// 本地模式 spec。
 /// 重组（2026-09-10）：更新类入口收拢进「服务」；日志/数据目录/诊断收拢进
 /// 「日志与诊断」子菜单；数字分身向导 + 双通道安装收拢进「数字分身」子菜单
@@ -489,19 +504,31 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
         MenuEntry::Item { id: "restart", label: t("menu.restart_local").into() },
         MenuEntry::Item { id: "upgrade", label: t("menu.upgrade").into() },
     ];
-    // Windows 电脑操作提供方（v0.1.94）：上游未发布 cua-windows 的后端，可一键切到官方
-    // Cua Driver 提供方。只在有 profile 启用电脑操作组合包时出现；标签随当前状态在
-    // 「切换 / 还原」间翻转。官方安装命令在应用进程里执行（托盘入口），且应用需以管理员
-    // 身份运行——实机上未提权时应用内写文件会被拒（2026-12-02，见 cua_provider.rs）。
-    if let Some(choice) = crate::cua_provider::current_choice() {
-        service_items.push(MenuEntry::Item {
-            id: "cua-provider",
-            label: match choice {
-                crate::cua_provider::Provider::CuaDriverNative => t("menu.cua_provider_restore"),
-                crate::cua_provider::Provider::CuaWindows => t("menu.cua_provider_switch"),
+    // Windows 电脑操作（v0.1.94）：上游未发布 cua-windows 的后端，两条官方路线都从托盘在应用
+    // 进程里执行（见 cua_provider.rs）：① 启用官方 Windows 后端——按官方包说明的源码路线在
+    // 本机构建 helper，经官方 helperPath 接入；② 切到同版本的官方 Cua Driver 提供方。
+    // 只在有 profile 启用电脑操作组合包时出现；条目随当前模式变化：未托管时两条都给，已走
+    // 一条时只给另一条，helper 模式下 helper 不在位时多一条「重建」。应用需以管理员身份运行
+    // ——实机上未提权时应用内写文件会被拒（2026-12-02）。
+    if crate::cua_provider::any_profile_targeted() {
+        use crate::cua_provider::OverlayMode;
+        let windows = || MenuEntry::Item { id: "cua-provider:cua-windows", label: t("menu.cua_provider_windows").into() };
+        let driver = || MenuEntry::Item { id: "cua-provider:cua-driver-native", label: t("menu.cua_provider_switch").into() };
+        match crate::cua_provider::current_mode() {
+            None | Some(OverlayMode::Default) => {
+                service_items.push(windows());
+                service_items.push(driver());
             }
-            .into(),
-        });
+            Some(OverlayMode::Driver) => service_items.push(windows()),
+            Some(OverlayMode::Helper) => {
+                if crate::cua_provider::helper_out_of_date() {
+                    service_items.push(MenuEntry::Item { id: "cua-provider:rebuild", label: t("menu.cua_provider_rebuild").into() });
+                }
+                service_items.push(driver());
+            }
+            // 覆盖层里是手写的条目（没有壳的托管标记）：该 profile 由用户自己管，壳不插手
+            Some(OverlayMode::Unmanaged) => {}
+        }
     }
     if !ctx.portable {
         // 应用本体更新（tauri-plugin-updater）面向安装版
@@ -898,24 +925,9 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 let handle = app.clone();
                 std::thread::spawn(move || crate::install::upgrade_runtime(&handle));
             }
-            "cua-provider" => {
-                // 按当前状态取反：已切换 → 还原；未切换 → 切到官方 Cua Driver 提供方。
-                // 流程自带任务确认框与服务停启。结果走应用通知：失败时服务多半已重启
-                // 成功，不能用 status::fail 把加载页标成「服务异常」。
-                let spec = match crate::cua_provider::current_choice() {
-                    Some(crate::cua_provider::Provider::CuaDriverNative) => "cua-windows",
-                    _ => "cua-driver-native",
-                };
-                let handle = app.clone();
-                std::thread::spawn(move || {
-                    match crate::cua_provider::apply(&handle, spec, true) {
-                        Ok(msg) => crate::notifications::present(&handle, "电脑操作", &msg),
-                        Err(e) => crate::notifications::present(&handle, "电脑操作：切换未完成", &e),
-                    }
-                    // 菜单标签随切换结果翻转
-                    crate::tray::rebuild(&handle);
-                });
-            }
+            "cua-provider:cua-windows" => run_cua_provider(app, "cua-windows", "电脑操作：启用未完成"),
+            "cua-provider:rebuild" => run_cua_provider(app, "cua-windows", "电脑操作：helper 重建未完成"),
+            "cua-provider:cua-driver-native" => run_cua_provider(app, "cua-driver-native", "电脑操作：切换未完成"),
             "wizard" => {
                 crate::persona::reopen(app);
             }

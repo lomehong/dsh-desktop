@@ -35,9 +35,10 @@ use tauri::Manager;
 /// （lib/index.js:9841/12417）——禁插件救援直接套用。
 /// cua-windows：npm 包缺原生 exe（38 文件无 native/bin，alpha.1→alpha.3 三连实证），且
 /// 上游从未公开发布过该后端（2026-12-01 查实：打包它的 workflow 运行记录为 0、release
-/// 零附件、官方 Windows 桌面程序停在 0.2.2-rc.5）——该插件在 Windows 上无法靠官方件
-/// 启用。壳的处置见 cua_provider.rs：一键切换到同版本的官方 Cua Driver 提供方
-/// （`--cua-provider`，不自动改 profile）。
+/// 零附件、官方 Windows 桌面程序停在 0.2.2-rc.5）。壳的处置见 cua_provider.rs，两条都是
+/// 官方路线、都不自动改 profile（`--cua-provider` / 托盘菜单）：① 按包 README 的源码路线，
+/// 克隆同版本官方仓库、用与官方脚本一致的 `dotnet publish` 构建 helper，经官方
+/// `helperPath` 配置接入；② 换成同版本的官方 Cua Driver 提供方。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
 pub const DSH_VERSION: &str = "0.2.3-alpha.3";
@@ -1255,10 +1256,10 @@ fn install_runtime_inner(app: &tauri::AppHandle) -> Result<(), String> {
             }
         }
     }
-    // 自愈 / 首装 / 托盘安装这条路径在服务启动前把 cua 提供方托管块对齐到当前写法（已切换
-    // 的机器升级壳后，插件页的权限面板在这里被停用）；运行时完好的常规启动在
-    // supervisor::resolve_launch 里调同一个函数
-    crate::cua_provider::refresh_managed_blocks();
+    // 自愈 / 首装 / 托盘安装这条路径在服务启动前跑电脑操作自检（已切换的机器升级壳后把托管块
+    // 对齐到当前写法 / 重指向 helper；用户在插件页改过的开关原样保留，有改动才通知）；
+    // 运行时完好的常规启动在 supervisor::resolve_launch 里调同一个函数
+    crate::cua_provider::refresh_and_notify(app);
     check_cua_native_binary(app);
     Ok(())
 }
@@ -1364,16 +1365,18 @@ fn restore_cua_native() {
 
 /// Windows 电脑操作后端自检（非阻断）：`@deepseek-ai/dsh-cua-windows` 的后端
 /// `native/bin/win-x64/dsh-cua-windows.exe` 上游从未公开发布（2026-12-01 逐项查实，
-/// 证据见 cua_provider.rs 模块注释）。缺失时 cua:windows 服务 spawn 即 ENOENT，
-/// UI 报「Service cuaAccess is unavailable」。实验性功能，缺失不阻断启动。
+/// 证据见 cua_provider.rs 模块注释）。缺失且没有经 `helperPath` 接入时，cua:windows 服务
+/// spawn 即 ENOENT，UI 报「Service cuaAccess is unavailable」。实验性功能，缺失不阻断启动。
 ///
 /// v0.1.94 更正：此前的通知与日志指引「装 .NET SDK、克隆上游、dotnet publish」自建，
 /// 并声称壳会缓存/回填自建产物。事实是上游没有任何可下载的官方件（打包它的
 /// workflow 运行记录为 0），回填逻辑也只保留单个 exe（后端是多文件目录，回填后起不来）。
-/// 现在只指向官方件路线——同版本的官方 Cua Driver 提供方，经
-/// `--cua-provider cua-driver-native` 一键切换，或托盘菜单「电脑操作：切换到官方 Cua
-/// Driver 提供方…」在应用进程内执行。已切换的机器、没启用电脑操作组合包的机器都不再弹
-/// 通知（后者只在日志留一行）。
+/// 现在只指向两条官方路线（见 cua_provider.rs）：① 官方包 README 的源码路线——克隆同版本
+/// 官方仓库、用与官方脚本一致的 `dotnet publish` 在本机构建 helper，经官方 `helperPath`
+/// 配置接入（托盘「电脑操作：启用官方 Windows 后端…」/ `--cua-provider cua-windows`）；
+/// ② 换成同版本的官方 Cua Driver 提供方（`--cua-provider cua-driver-native`）。
+/// 已托管的机器（helper 缺失时由 refresh_and_notify 单独提醒）、没启用电脑操作组合包的
+/// 机器都不再弹通知（后者只在日志留一行）。
 fn check_cua_native_binary(app: &tauri::AppHandle) {
     if !cfg!(windows) {
         return;
@@ -1389,7 +1392,7 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
     if nested.is_file() || hoisted.is_file() {
         return;
     }
-    let switched = crate::cua_provider::any_profile_switched();
+    let managed = crate::cua_provider::any_profile_managed();
     let in_use = crate::cua_provider::any_profile_targeted();
     if let Some(mut log) = runtime::open_log_append() {
         use std::io::Write;
@@ -1398,20 +1401,22 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
             "[cua] dsh-cua-windows 原生后端缺失（上游未公开发布，npm 包不含 native/bin）：\n  已查路径：{}\n  已查路径：{}\n  影响：Windows 电脑操作的后端 spawn 即 ENOENT（UI 报 Service cuaAccess is unavailable）。\n  处置：{}",
             nested.display(),
             hoisted.display(),
-            if switched {
-                "已切换到官方 Cua Driver 提供方（--cua-provider cua-driver-native），属预期状态"
+            if managed {
+                "电脑操作已由壳托管（官方 Windows 后端 + helperPath，或官方 Cua Driver 提供方），npm 包里的这个 exe 用不到"
             } else {
-                "可切换到同版本的官方 Cua Driver 提供方：托盘菜单「电脑操作：切换到官方 Cua Driver 提供方…」，或完全退出应用后运行 dsh-desktop.exe --cua-provider cua-driver-native"
+                "两条官方路线：托盘菜单「电脑操作：启用官方 Windows 后端…」（官方源码 + 官方脚本在本机构建 helper，经 helperPath 接入），或「电脑操作：切换到官方 Cua Driver 提供方…」；命令行分别为 dsh-desktop.exe --cua-provider cua-windows / cua-driver-native"
             }
         );
     }
-    if switched || !in_use {
+    if managed || !in_use {
         return;
     }
     let guidance = "Windows 电脑操作暂不可用：上游尚未发布 cua-windows 的原生后端（npm 包不含该 exe），非本机问题。\
-                    可改用同版本的官方 Cua Driver 提供方（实验性，无需编译）：点托盘菜单「电脑操作：切换到官方 Cua \
-                    Driver 提供方…」，或完全退出 DSH Desktop 后在命令行运行 dsh-desktop.exe --cua-provider \
-                    cua-driver-native。详见运行时日志";
+                    两条官方路线：① 点托盘菜单「电脑操作：启用官方 Windows 后端…」——按官方包说明的源码路线，\
+                    克隆同版本官方仓库、用与官方脚本一致的 dotnet publish 在本机构建 helper（需要 .NET 10 SDK 与 \
+                    git，首次约几分钟），经官方 helperPath 配置接入，插件页的系统权限面板随之可用；② 「电脑操作：\
+                    切换到官方 Cua Driver 提供方…」换成同版本的官方 Cua Driver 提供方（实验性，无需编译）。\
+                    详见运行时日志";
     crate::notifications::present(app, "电脑操作", guidance);
 }
 
@@ -1581,8 +1586,9 @@ pub fn upgrade_dsh(app: &tauri::AppHandle) -> Result<String, String> {
     }
     status::set(app, &format!("正在安装 DSH 运行时 v{target}…"));
     npm_install_dsh(&target)?;
-    // 已切换到官方 Cua Driver 提供方的 profile：插件版本随运行时对齐（尽力而为，不阻断）
-    crate::cua_provider::repin_after_upgrade(&target);
+    // 电脑操作已托管的 profile 随运行时对齐（尽力而为，不阻断）：官方 Cua Driver 提供方的插件版本
+    // 跟到新版本；官方 Windows 后端的 helper 按新版本重建并把 helperPath 重指向过去
+    crate::cua_provider::repin_after_upgrade(app, &target);
     let from = installed.unwrap_or_else(|| "无".into());
     Ok(format!("DSH 运行时已升级到 v{target}（原 {from}）"))
 }

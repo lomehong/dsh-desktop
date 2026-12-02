@@ -51,6 +51,8 @@ windows = { version = "0.61", features = [
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",
+    # 官方 Windows 后端的共享服务托管（cua_shared_service.rs）：只读列举命名管道等它就位
+    "Win32_Storage_FileSystem",
 ] }
 
 # macOS Dock badge（D3b）：NSApp.dockTile.badgeLabel 的最小 msg_send 封装。仅 macOS 目标编译。

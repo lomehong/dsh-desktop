@@ -117,6 +117,24 @@ fn fingerprint(path: &Path) -> Option<(u64, String)> {
     Some((total, hasher.finish_hex()))
 }
 
+/// 文件内容的 SHA-256（小写十六进制）。官方 Windows helper 给自己的 exe 算「运行时键」
+/// 用的就是它（`Applications.Digest`：exe 字节的 SHA-256 小写十六进制），壳托管它的
+/// 共享服务时要原样算一遍当 `--runtime-key`。
+pub(crate) fn file_sha256_hex(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 1 << 16];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finish_hex())
+}
+
 /// 生成并把清单写入运行时根。返回写入了多少条目（缺文件的不入清单）。
 pub fn write(root: &Path, dsh_version: &str) -> Result<usize, String> {
     let mut entries = Vec::new();
@@ -314,6 +332,31 @@ mod tests {
         assert_eq!(hex(&[0u8; 56]), "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb");
         // 多块输入
         assert_eq!(hex(&[0u8; 1000]), "541b3e9daa09b20bf85fa273e5cbd3e80185aa4ec298e765db87742b70138a53");
+    }
+
+    /// 文件哈希要跨读缓冲边界仍正确，并与上面的向量一致：它当官方 helper 的
+    /// `--runtime-key` 用，算错一位共享服务就与启动器对不上管道名。
+    #[test]
+    fn file_sha256_hex_hashes_whole_file() {
+        let dir = std::env::temp_dir().join(format!("dsh-desktop-sha-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("payload.bin");
+        // 超过读缓冲（64 KiB）的输入 + 一个 3 字节的小文件
+        let mut big = vec![0u8; 200_001];
+        for (i, b) in big.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        std::fs::write(&path, &big).unwrap();
+        let expected = {
+            let mut h = Sha256::new();
+            h.update(&big);
+            h.finish_hex()
+        };
+        assert_eq!(file_sha256_hex(&path).unwrap(), expected);
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(file_sha256_hex(&path).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(file_sha256_hex(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 清单写入 → 校验应一致；改动任一文件后应报不符；缺失文件应报缺失。
