@@ -80,9 +80,42 @@ jobs:
           }
           Write-Host "portable smoke OK"
 
-  release:
+  # 打 tag 一开始就把草稿 release 建好（冒烟测试之前）。后面三个平台任务——本文件的 release、
+  # macos.yml 的两个——各自「找草稿，找不到就建」，靠的是 GitHub 的 release 列表接口即时可见；
+  # 2026-12-02 发 v0.1.94 时它滞后了好几分钟，三个任务各建了一份草稿，便携版那步又另发了
+  # 一份只带 zip 的正式发布（事后手工合并）。草稿早二十多分钟就在了，后面只可能找到它。
+  # 这个任务失败不影响发布：release 照常跑，回到「找不到就建」的老路。
+  prepare-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-and-smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the draft release for this tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          tag="${GITHUB_REF_NAME}"
+          # 查草稿走 GraphQL（当场可见），不走会滞后的 REST 列表。GitHub 不允许声明了却不用的
+          # 查询变量，所以按 tag 过滤放在 jq 里做。
+          query='query($owner:String!,$name:String!){ repository(owner:$owner,name:$name){ releases(first:30, orderBy:{field:CREATED_AT, direction:DESC}){ nodes{ databaseId tagName isDraft } } } }'
+          existing="$(gh api graphql -f query="$query" -f owner="${GITHUB_REPOSITORY_OWNER}" -f name="${repo#*/}" \
+            --jq "[.data.repository.releases.nodes[] | select(.tagName == \"$tag\" and .isDraft)] | .[0].databaseId // empty")"
+          if [ -n "$existing" ]; then
+            echo "draft release for $tag already exists: $existing"
+          else
+            existing="$(gh api --method POST "repos/${repo}/releases" -f tag_name="$tag" -f target_commitish="${GITHUB_SHA}" \
+              -f name="DSH Desktop ${tag}" -F draft=true -F prerelease=false --jq .id)"
+            echo "created draft release for $tag: $existing"
+          fi
+
+  # prepare-release 失败也照常发布（回到「找不到就建」的老路）；冒烟没过仍然不发。
+  release:
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs['build-and-smoke'].result == 'success' }}
+    needs: [build-and-smoke, prepare-release]
     runs-on: windows-latest
     permissions:
       contents: write
