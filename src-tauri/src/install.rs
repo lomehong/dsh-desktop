@@ -1255,6 +1255,10 @@ fn install_runtime_inner(app: &tauri::AppHandle) -> Result<(), String> {
             }
         }
     }
+    // 自愈 / 首装 / 托盘安装这条路径在服务启动前把 cua 提供方托管块对齐到当前写法（已切换
+    // 的机器升级壳后，插件页的权限面板在这里被停用）；运行时完好的常规启动在
+    // supervisor::resolve_launch 里调同一个函数
+    crate::cua_provider::refresh_managed_blocks();
     check_cua_native_binary(app);
     Ok(())
 }

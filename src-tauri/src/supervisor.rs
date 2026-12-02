@@ -781,6 +781,10 @@ fn resolve_launch(app: &tauri::AppHandle) -> Result<Launch, String> {
     // 每轮重新检查，不能让缓存掩盖运行时在安装/卸载后发生的变化。
     match runtime::bootstrap_runtime() {
         Ok(launch) => {
+            // 运行时完好的常规启动也走这里：每轮启动服务前把已切换 profile 的 cua 托管块
+            // 对齐到当前写法（自愈路径由 install_runtime_inner 自己调）。只读一个 13KB 的
+            // 覆盖层文件、块已是现状就不写盘。
+            crate::cua_provider::refresh_managed_blocks();
             *state.launch.lock().unwrap() = Some(launch);
             Ok(launch)
         }
