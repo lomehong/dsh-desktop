@@ -504,15 +504,21 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
         MenuEntry::Item { id: "restart", label: t("menu.restart_local").into() },
         MenuEntry::Item { id: "upgrade", label: t("menu.upgrade").into() },
     ];
-    // Windows 电脑操作（v0.1.94）：上游未发布 cua-windows 的后端，两条官方路线都从托盘在应用
-    // 进程里执行（见 cua_provider.rs）：① 启用官方 Windows 后端——按官方包说明的源码路线在
-    // 本机构建 helper，经官方 helperPath 接入；② 切到同版本的官方 Cua Driver 提供方。
-    // 只在有 profile 启用电脑操作组合包时出现；条目随当前模式变化：未托管时两条都给，已走
-    // 一条时只给另一条，helper 模式下 helper 不在位时多一条「重建」。应用需以管理员身份运行
-    // ——实机上未提权时应用内写文件会被拒（2026-12-02）。
+    // Windows 电脑操作（v0.1.94）：两条官方路线都从托盘在应用进程里执行（见 cua_provider.rs）：
+    // ① 启用官方 Windows 后端——0.2.3-alpha.4 起 npm 包自带官方 helper，不构建任何东西；包
+    // 不带时按官方包说明的源码路线在本机构建 helper，经官方 helperPath 接入；② 切到同版本的
+    // 官方 Cua Driver 提供方。只在有 profile 启用电脑操作组合包时出现；条目随当前模式变化：
+    // 未托管时两条都给，已走一条时只给另一条，官方 Windows 后端模式下托管块落后时多一条修复
+    // 入口。应用需以管理员身份运行——实机上未提权时应用内写文件会被拒（2026-12-02）。
     if crate::cua_provider::any_profile_targeted() {
         use crate::cua_provider::OverlayMode;
-        let windows = || MenuEntry::Item { id: "cua-provider:cua-windows", label: t("menu.cua_provider_windows").into() };
+        let bundled = crate::cua_provider::bundled_helper_exe().is_some();
+        let windows = || {
+            MenuEntry::Item {
+                id: "cua-provider:cua-windows",
+                label: t(if bundled { "menu.cua_provider_windows_bundled" } else { "menu.cua_provider_windows" }).into(),
+            }
+        };
         let driver = || MenuEntry::Item { id: "cua-provider:cua-driver-native", label: t("menu.cua_provider_switch").into() };
         match crate::cua_provider::current_mode() {
             None | Some(OverlayMode::Default) => {
@@ -522,7 +528,10 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
             Some(OverlayMode::Driver) => service_items.push(windows()),
             Some(OverlayMode::Helper) => {
                 if crate::cua_provider::helper_out_of_date() {
-                    service_items.push(MenuEntry::Item { id: "cua-provider:rebuild", label: t("menu.cua_provider_rebuild").into() });
+                    service_items.push(MenuEntry::Item {
+                        id: "cua-provider:rebuild",
+                        label: t(if bundled { "menu.cua_provider_use_bundled" } else { "menu.cua_provider_rebuild" }).into(),
+                    });
                 }
                 service_items.push(driver());
             }
@@ -926,7 +935,7 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 std::thread::spawn(move || crate::install::upgrade_runtime(&handle));
             }
             "cua-provider:cua-windows" => run_cua_provider(app, "cua-windows", "电脑操作：启用未完成"),
-            "cua-provider:rebuild" => run_cua_provider(app, "cua-windows", "电脑操作：helper 重建未完成"),
+            "cua-provider:rebuild" => run_cua_provider(app, "cua-windows", "电脑操作：helper 修复未完成"),
             "cua-provider:cua-driver-native" => run_cua_provider(app, "cua-driver-native", "电脑操作：切换未完成"),
             "wizard" => {
                 crate::persona::reopen(app);

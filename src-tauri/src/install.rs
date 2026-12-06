@@ -19,29 +19,27 @@ use tauri::Manager;
 /// 解析成 alpha.2，缺 watchUserPatches 导出 → SyntaxError 启动即崩）。基线跟进
 /// 最新版 = 主子版本一致。根治需上游 exact 钉版或全局锁文件。
 ///
-/// 当前基线 0.2.3-alpha.3（2026-11-28 npm 逐包实测核查）：
-/// 发布完整性 88/88 精确钉版子依赖全部在 registry（96 总依赖/88 钉版，vs alpha.2 的
-/// 93/85：+dsh-read-aloud-bundle、+dsh-client-ui-connectors、+dsh-office-frame-
-/// forwarding-bundle，零移除；90 个钉版子包精确 bump 到 alpha.3，vendor caret 同线
-/// 跟进 cordis ~4.2.0-alpha.2 / schemastery ~3.20.0-alpha.2 / cordis-plugin-* alpha.2）。
-/// 集成面八项全存活（产物级全树安装 640 包逐项 grep）：--no-open（web-app lib）/
-/// remote.mux（api-gateway）/windows-titlebar 与 renderSlot（client-ui 包）/
+/// 当前基线 0.2.3-alpha.4（2026-12-06 npm 逐包实测核查）：
+/// 发布完整性 90/90 精确钉版子依赖全部在 registry（98 总依赖/90 钉版，vs alpha.3 的 96/88：
+/// +dsh-session-auto-resume、+dsh-client-ui-environment，零移除；88 个钉版子包精确 bump 到
+/// alpha.4，vendor caret 同线跟进 cordis ~4.2.0-alpha.3 / schemastery ~3.20.0-alpha.3）。
+/// 集成面八项全存活且与 alpha.3 同位（隔离安装 652 包逐项 grep）：--no-open（web-app lib）/
+/// remote.mux（api-gateway lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/
 /// plugin --profile（dsh bin chunk:47）/Set-Cookie（host-webserver）/URL 打印
-/// `${entry.label}: ${entry.url}`（web-app lib/index.js:181，0.2.3 的 entry-url
-/// 事件跨线重构后输出格式不变，壳 parse_web_url 兼容）/keep-alive 锚点
-/// `this.server.listen(` + `this.config.port` 在 dsh-host-webserver lib/index.js
-/// line 620 唯一命中（与 alpha.2 同位）——65s 补丁直接套用。
-/// dsh-app-boot `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表
-/// （lib/index.js:9841/12417）——禁插件救援直接套用。
-/// cua-windows：npm 包缺原生 exe（38 文件无 native/bin，alpha.1→alpha.3 三连实证），且
-/// 上游从未公开发布过该后端（2026-12-01 查实：打包它的 workflow 运行记录为 0、release
-/// 零附件、官方 Windows 桌面程序停在 0.2.2-rc.5）。壳的处置见 cua_provider.rs，两条都是
-/// 官方路线、都不自动改 profile（`--cua-provider` / 托盘菜单）：① 按包 README 的源码路线，
-/// 克隆同版本官方仓库、用与官方脚本一致的 `dotnet publish` 构建 helper，经官方
-/// `helperPath` 配置接入；② 换成同版本的官方 Cua Driver 提供方。
+/// `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url 兼容）/keep-alive
+/// 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver lib/index.js
+/// line 620 唯一命中——65s 补丁直接套用。dsh-app-boot
+/// `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表（lib/index.js:9841）
+/// ——禁插件救援直接套用。
+/// cua-windows：0.2.3-alpha.4 起 npm 包自带 x64 的官方 helper（`native/bin/win-x64/`，78 个
+/// 文件，面向 .NET Framework 4.8，未签名），helper 的管道校验改为比较用户 SID——alpha.1→
+/// alpha.3 的两个缺口（「npm 包缺原生 exe」「提权宿主连不上启动器自己拉起的共享服务」）由
+/// 上游一并补上。壳的处置见 cua_provider.rs：包自带 helper 时官方流程原样走；包不带
+/// （alpha.3 及更早）时两条官方路线（`--cua-provider` / 托盘菜单）：① 按包 README 的源码
+/// 路线构建 helper，经官方 `helperPath` 接入；② 换成同版本的官方 Cua Driver 提供方。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
-pub const DSH_VERSION: &str = "0.2.3-alpha.3";
+pub const DSH_VERSION: &str = "0.2.3-alpha.4";
 /// 便携 Node 版本（dsh rc.x 的 zstd 要求需要 Node 24）。
 const NODE_VERSION: &str = "24.19.0";
 /// 固定自带包管理器版本，禁止因系统 pnpm 或 latest 跨大版本而改变安装行为。
@@ -107,6 +105,13 @@ const PNPM_VERSION: &str = "10.34.5";
 /// （壳侧 stash/restore 跨升级保留自建 exe 同步落地）。DSH_MAX_ADAPTED 维持
 /// (0,2,3)。npm 超出此版本时仍拒绝升级并引导先升级应用
 /// 本体；DSH_DESKTOP_DSH_VERSION 显式指定视为知情强制。
+/// 0.2.3-alpha.4 复查（2026-12-06，隔离安装 652 包逐项 grep + 拆 npm 包 + 两个 tag 的源码
+/// 对照）：90/90 钉版子依赖发布完整（98/90，+session-auto-resume/+client-ui-environment，
+/// 零移除）；集成面八项全存活且锚点 line 620 与 alpha.3 同位；sanitizeProfile 签名未变。
+/// cua-windows 的 npm 包开始自带 x64 官方 helper（net48），管道校验改比较用户 SID，上游
+/// 补上了「npm 包缺原生 exe」与「提权宿主连不上共享服务」两个缺口——壳对包自带 helper 的
+/// 运行时不再构建、不写 helperPath、不托管共享服务（见 cua_provider.rs）。DSH_MAX_ADAPTED
+/// 维持 (0,2,3)。
 const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 2, 3);
 
 /// ⚠️ 运行时升级纪律（真实事故两次，教训见 docs/lessons/2026-09-15-runtime-upgrade-whilst-running.md）：
@@ -1273,6 +1278,10 @@ fn install_runtime_inner(app: &tauri::AppHandle) -> Result<(), String> {
 /// 回验（cua-windows lib/index.js:564/584，2026-11-22 记录的客户端协议缺陷已修复），
 /// exe 回填后 Computer Use 有望首次端到端可用。cache 放 runtime_root()/cache/cua-native/
 /// （node 目录整树删除也动不到）。
+///
+/// 0.2.3-alpha.4 起 npm 包自带官方 helper：那是 npm 自己带来的完整一目录（exe + 依赖 DLL），
+/// 重装会原样再来一份，没有可保留的自建件——包里带逐文件哈希的 `cua-helper.json` 时不再
+/// stash。回填只在包里没有 exe 时才做（见 restore_cua_native），不会覆盖 npm 带来的那份。
 fn cua_native_pkg_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(dsh_dir) = runtime::dsh_package_dir() {
@@ -1296,9 +1305,17 @@ fn stash_cua_native() {
         .join("cua-native")
         .join("dsh-cua-windows.exe");
     for pkg in cua_native_pkg_dirs() {
-        let exe = pkg.join("native").join("bin").join("win-x64").join("dsh-cua-windows.exe");
+        let dir = pkg.join("native").join("bin").join("win-x64");
+        let exe = dir.join("dsh-cua-windows.exe");
         if !exe.is_file() {
             continue;
+        }
+        // npm 包自带的那份（旁边有逐文件哈希清单）：重装原样再来，不是需要保留的自建件
+        if dir.join("cua-helper.json").is_file() {
+            if let Some(mut log) = runtime::open_log_append() {
+                let _ = writeln!(log, "[cua] npm 包自带官方 helper，无需缓存：{}", exe.display());
+            }
+            return;
         }
         if let Some(dir) = cache.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) {
@@ -1364,17 +1381,17 @@ fn restore_cua_native() {
 }
 
 /// Windows 电脑操作后端自检（非阻断）：`@deepseek-ai/dsh-cua-windows` 的后端
-/// `native/bin/win-x64/dsh-cua-windows.exe` 上游从未公开发布（2026-12-01 逐项查实，
-/// 证据见 cua_provider.rs 模块注释）。缺失且没有经 `helperPath` 接入时，cua:windows 服务
+/// `native/bin/win-x64/dsh-cua-windows.exe` 在 0.2.3-alpha.3 及更早的 npm 包里没有（上游当时
+/// 也从未公开发布过它，2026-12-01 逐项查实，证据见 cua_provider.rs 模块注释）；0.2.3-alpha.4
+/// 起随 npm 包自带，本检查直接通过。缺失且没有经 `helperPath` 接入时，cua:windows 服务
 /// spawn 即 ENOENT，UI 报「Service cuaAccess is unavailable」。实验性功能，缺失不阻断启动。
 ///
-/// v0.1.94 更正：此前的通知与日志指引「装 .NET SDK、克隆上游、dotnet publish」自建，
-/// 并声称壳会缓存/回填自建产物。事实是上游没有任何可下载的官方件（打包它的
-/// workflow 运行记录为 0），回填逻辑也只保留单个 exe（后端是多文件目录，回填后起不来）。
-/// 现在只指向两条官方路线（见 cua_provider.rs）：① 官方包 README 的源码路线——克隆同版本
-/// 官方仓库、用与官方脚本一致的 `dotnet publish` 在本机构建 helper，经官方 `helperPath`
+/// 缺失时的指引只有两条官方路线（见 cua_provider.rs）：① 官方包 README 的源码路线——克隆
+/// 同版本官方仓库、用与官方脚本一致的 `dotnet publish` 在本机构建 helper，经官方 `helperPath`
 /// 配置接入（托盘「电脑操作：启用官方 Windows 后端…」/ `--cua-provider cua-windows`）；
 /// ② 换成同版本的官方 Cua Driver 提供方（`--cua-provider cua-driver-native`）。
+/// v0.1.94 更正过此前的指引（「装 .NET SDK、克隆上游、dotnet publish」并声称壳会缓存/回填
+/// 自建产物——回填只保留单个 exe，后端是多文件目录，回填后起不来）。
 /// 已托管的机器（helper 缺失时由 refresh_and_notify 单独提醒）、没启用电脑操作组合包的
 /// 机器都不再弹通知（后者只在日志留一行）。
 fn check_cua_native_binary(app: &tauri::AppHandle) {
@@ -1398,7 +1415,7 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
         use std::io::Write;
         let _ = writeln!(
             log,
-            "[cua] dsh-cua-windows 原生后端缺失（上游未公开发布，npm 包不含 native/bin）：\n  已查路径：{}\n  已查路径：{}\n  影响：Windows 电脑操作的后端 spawn 即 ENOENT（UI 报 Service cuaAccess is unavailable）。\n  处置：{}",
+            "[cua] dsh-cua-windows 原生后端缺失（当前运行时的 npm 包不含 native/bin；0.2.3-alpha.4 起上游随包自带）：\n  已查路径：{}\n  已查路径：{}\n  影响：Windows 电脑操作的后端 spawn 即 ENOENT（UI 报 Service cuaAccess is unavailable）。\n  处置：{}",
             nested.display(),
             hoisted.display(),
             if managed {
@@ -1411,7 +1428,8 @@ fn check_cua_native_binary(app: &tauri::AppHandle) {
     if managed || !in_use {
         return;
     }
-    let guidance = "Windows 电脑操作暂不可用：上游尚未发布 cua-windows 的原生后端（npm 包不含该 exe），非本机问题。\
+    let guidance = "Windows 电脑操作暂不可用：当前运行时的 npm 包没有自带 cua-windows 的原生后端\
+                    （0.2.3-alpha.4 起才有），非本机问题。\
                     两条官方路线：① 点托盘菜单「电脑操作：启用官方 Windows 后端…」——按官方包说明的源码路线，\
                     克隆同版本官方仓库、用与官方脚本一致的 dotnet publish 在本机构建 helper（需要 .NET 10 SDK 与 \
                     git，首次约几分钟），经官方 helperPath 配置接入，插件页的系统权限面板随之可用；② 「电脑操作：\
@@ -1587,7 +1605,8 @@ pub fn upgrade_dsh(app: &tauri::AppHandle) -> Result<String, String> {
     status::set(app, &format!("正在安装 DSH 运行时 v{target}…"));
     npm_install_dsh(&target)?;
     // 电脑操作已托管的 profile 随运行时对齐（尽力而为，不阻断）：官方 Cua Driver 提供方的插件版本
-    // 跟到新版本；官方 Windows 后端的 helper 按新版本重建并把 helperPath 重指向过去
+    // 跟到新版本；官方 Windows 后端——新运行时的包自带 helper（0.2.3-alpha.4 起）时托管块去掉
+    // helperPath 改用它，包不带时按新版本重建 helper 并把 helperPath 重指向过去
     crate::cua_provider::repin_after_upgrade(app, &target);
     let from = installed.unwrap_or_else(|| "无".into());
     Ok(format!("DSH 运行时已升级到 v{target}（原 {from}）"))
