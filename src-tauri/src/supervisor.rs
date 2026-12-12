@@ -871,14 +871,25 @@ fn start_service_locked(app: &tauri::AppHandle) -> Result<(), String> {
         // dsh 启动 loadProfile 只解析 profile bundle 不安装（真实故障：cannot resolve
         // profile bundle "dsh-better-sidebar" 启动即崩），清空后必须主动补装，
         // 不能等 dsh 自己处理。
-        let cleared = install::refresh_profile_plugins_if_core_changed();
-        if !cleared.is_empty() {
+        let change = install::refresh_profile_plugins_if_core_changed();
+        if !change.cleared.is_empty() {
+            // 官方插件随核心对齐（2026-12-06 真机：钉在旧核心版本上的官方插件被新核心的兼容性
+            // 检查跳过，飞书渠道整个不加载，而壳只在日志里留了一行）：先对齐再补装，结果通知给用户
+            if change.from != change.to {
+                status::set(app, "正在把官方插件对齐到新的 DSH 版本…");
+                let (aligned, failed) = install::align_official_plugins(&change.cleared, &change);
+                if !aligned.is_empty() || !failed.is_empty() {
+                    crate::notifications::present(app, "DSH 已更新：官方插件对齐", &install::align_notice(&change, &aligned, &failed));
+                }
+            }
             status::set(app, "正在安装 profile 插件（核心更新后重新解析扩展）…");
             // 失败不阻断启动：bundle 缺失时 spawn 崩溃会走下方响应式自愈再补一轮
-            if let Err(e) = install::install_profile_plugins(&cleared, "核心更新") {
+            if let Err(e) = install::install_profile_plugins(&change.cleared, "核心更新") {
                 if let Some(mut log) = runtime::open_log_append() {
                     let _ = writeln!(log, "[warn] profile 插件主动补装失败: {e}");
                 }
+                // 只写日志等于让用户自己发现某个插件不见了：通知里带上官方命令给的原因
+                crate::notifications::present(app, "部分 profile 插件没有装上", &e);
             }
         }
     }

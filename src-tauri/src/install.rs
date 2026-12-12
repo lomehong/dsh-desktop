@@ -19,27 +19,36 @@ use tauri::Manager;
 /// 解析成 alpha.2，缺 watchUserPatches 导出 → SyntaxError 启动即崩）。基线跟进
 /// 最新版 = 主子版本一致。根治需上游 exact 钉版或全局锁文件。
 ///
-/// 当前基线 0.2.3-alpha.4（2026-12-06 npm 逐包实测核查）：
-/// 发布完整性 90/90 精确钉版子依赖全部在 registry（98 总依赖/90 钉版，vs alpha.3 的 96/88：
-/// +dsh-session-auto-resume、+dsh-client-ui-environment，零移除；88 个钉版子包精确 bump 到
-/// alpha.4，vendor caret 同线跟进 cordis ~4.2.0-alpha.3 / schemastery ~3.20.0-alpha.3）。
-/// 集成面八项全存活且与 alpha.3 同位（隔离安装 652 包逐项 grep）：--no-open（web-app lib）/
-/// remote.mux（api-gateway lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/
-/// plugin --profile（dsh bin chunk:47）/Set-Cookie（host-webserver）/URL 打印
+/// 当前基线 0.3.0-alpha.1（2026-12-12 npm 逐包实测核查，跨小版本线 0.2.3 → 0.3.0）：
+/// 发布完整性 91/91 精确钉版子依赖全部在 registry（99 总依赖/91 钉版，vs alpha.4 的 98/90：
+/// +dsh-sdk-preset、+dsh-latest-reminder、+dsh-client-ui-exec-host，-dsh-deepseek-chat-import、
+/// -dsh-client-ui-environment；88 个钉版子包精确 bump 到 0.3.0-alpha.1，vendor caret 同线跟进
+/// cordis ~4.2.0-alpha.4 / schemastery ~3.20.0-alpha.4）。
+/// 集成面八项全存活且与 alpha.4 同位（隔离安装 664 包逐项 grep）。与 alpha.4 逐文件比对，壳
+/// 依赖的包里 dsh 主包 lib/、dsh-web-app、dsh-api-gateway、dsh-client-connection、dsh-app-boot
+/// 的 lib/ 零差异（认证、事件流、URL 打印、sanitizeProfile 原样），dsh-host-webserver 只差壳
+/// 自己打的 keep-alive 补丁：--no-open（web-app lib）/remote.mux（api-gateway
+/// lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/plugin --profile
+/// （dsh bin chunk:47）/Set-Cookie（host-webserver）/URL 打印
 /// `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url 兼容）/keep-alive
 /// 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver lib/index.js
 /// line 620 唯一命中——65s 补丁直接套用。dsh-app-boot
 /// `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表（lib/index.js:9841）
 /// ——禁插件救援直接套用。
-/// cua-windows：0.2.3-alpha.4 起 npm 包自带 x64 的官方 helper（`native/bin/win-x64/`，78 个
-/// 文件，面向 .NET Framework 4.8，未签名），helper 的管道校验改为比较用户 SID——alpha.1→
-/// alpha.3 的两个缺口（「npm 包缺原生 exe」「提权宿主连不上启动器自己拉起的共享服务」）由
-/// 上游一并补上。壳的处置见 cua_provider.rs：包自带 helper 时官方流程原样走；包不带
-/// （alpha.3 及更早）时两条官方路线（`--cua-provider` / 托盘菜单）：① 按包 README 的源码
-/// 路线构建 helper，经官方 `helperPath` 接入；② 换成同版本的官方 Cua Driver 提供方。
+/// cua-windows：0.2.3-alpha.4 起 npm 包自带 x64 的官方 helper（0.3.0-alpha.1 仍是：86 个文件，
+/// 面向 .NET Framework 4.8，未签名），helper 的管道校验比较用户 SID——alpha.1→alpha.3 的两个
+/// 缺口（「npm 包缺原生 exe」「提权宿主连不上启动器自己拉起的共享服务」）已由上游补上，12-06
+/// 真机验证。壳的处置见 cua_provider.rs：包自带 helper 时官方流程原样走；包不带（0.2.3-alpha.3
+/// 及更早）时两条官方路线（`--cua-provider` / 托盘菜单）：① 按包 README 的源码路线构建 helper，
+/// 经官方 `helperPath` 接入；② 换成同版本的官方 Cua Driver 提供方。
+/// profile 插件：经插件管理页装的官方插件是精确钉版的，新核心会跳过旧版本——核心版本变化时
+/// 壳用官方命令把钉在旧核心版本上的官方插件对齐到新核心同版本（align_official_plugins）。
+/// Node：dsh 的 engines 是 `^24.22.3 || >=26.13.1`（alpha.4 起如此），壳自带 24.19.0，npm 只
+/// 告警（EBADENGINE）；0.3.0-alpha.1 的 CLI 在 24.19.0 上实测能跑（--version / web --help /
+/// plugin --help）。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
-pub const DSH_VERSION: &str = "0.2.3-alpha.4";
+pub const DSH_VERSION: &str = "0.3.0-alpha.1";
 /// 便携 Node 版本（dsh rc.x 的 zstd 要求需要 Node 24）。
 const NODE_VERSION: &str = "24.19.0";
 /// 固定自带包管理器版本，禁止因系统 pnpm 或 latest 跨大版本而改变安装行为。
@@ -112,7 +121,12 @@ const PNPM_VERSION: &str = "10.34.5";
 /// 补上了「npm 包缺原生 exe」与「提权宿主连不上共享服务」两个缺口——壳对包自带 helper 的
 /// 运行时不再构建、不写 helperPath、不托管共享服务（见 cua_provider.rs）。DSH_MAX_ADAPTED
 /// 维持 (0,2,3)。
-const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 2, 3);
+/// 0.3.0-alpha.1 复查（2026-12-12，跨小版本线 0.2.3→0.3.0：隔离安装 664 包逐项 grep + 与
+/// alpha.4 逐文件比对）：91/91 钉版子依赖发布完整（99/91，+sdk-preset/+latest-reminder/
+/// +client-ui-exec-host，-deepseek-chat-import/-client-ui-environment）；集成面八项全存活且
+/// 锚点与 alpha.4 同位，壳依赖的五个包 lib/ 零差异；sanitizeProfile 签名未变。DSH_MAX_ADAPTED
+/// 升到 (0,3,0)。核心变化时官方插件随核心对齐（align_official_plugins）同批落地。
+const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 3, 0);
 
 /// ⚠️ 运行时升级纪律（真实事故两次，教训见 docs/lessons/2026-09-15-runtime-upgrade-whilst-running.md）：
 /// **执行 npm install 升级运行时前，必须确认用户已关闭 dsh-desktop 应用。**
@@ -1022,26 +1036,37 @@ fn probe_blocked_message(path: &Path, why: &str) -> String {
 }
 
 
+/// 核心 dsh 版本变化的结果：变化前后的版本，以及插件目录被清空、需要补装的 profile。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct CoreChange {
+    pub from: String,
+    pub to: String,
+    pub cleared: Vec<String>,
+}
+
 /// 核心 dsh 版本变化时清空各 profile 的 node_modules，强制按新核心重新解析插件。
 /// 修复「核心升级但 profile 插件仍是旧版/符号链接指向残留安装」的版本错位（真实故障：
 /// alpha.4 核心 + 旧 dsh-tool-subagent 缺 exports / 旧树 import .css 崩溃）。
-/// 返回被清空的 profile 名单——清空后 bundle 实体全部失联，dsh 启动只解析不安装，
-/// 调用方须对名单主动补装（install_profile_plugins）。首次运行（无标记）只记录不清理。
-pub fn refresh_profile_plugins_if_core_changed() -> Vec<String> {
-    let Some(cur) = installed_dsh_version() else { return Vec::new() };
+/// 返回变化前后的版本与被清空的 profile 名单——清空后 bundle 实体全部失联，dsh 启动只解析不安装，
+/// 调用方须对名单主动补装（install_profile_plugins），并先把钉在旧核心版本上的官方插件对齐到
+/// 新核心（align_official_plugins）。版本没变、或首次运行只记录时 cleared 为空。
+pub fn refresh_profile_plugins_if_core_changed() -> CoreChange {
+    let Some(cur) = installed_dsh_version() else { return CoreChange::default() };
     let marker = core_version_marker();
     let prev = std::fs::read_to_string(&marker).unwrap_or_default();
     let prev = prev.trim().to_string();
     if prev.is_empty() {
         let _ = std::fs::write(&marker, &cur);
-        return Vec::new(); // 首次运行：仅记录，避免误清健康环境
+        return CoreChange::default(); // 首次运行：仅记录，避免误清健康环境
     }
     if prev == cur {
-        return Vec::new();
+        return CoreChange::default();
     }
     let _ = std::fs::write(&marker, &cur);
     let profiles = dsh_home().join("profiles");
-    let Ok(entries) = std::fs::read_dir(&profiles) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(&profiles) else {
+        return CoreChange { from: prev, to: cur, cleared: Vec::new() };
+    };
     let mut cleared = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
@@ -1061,7 +1086,7 @@ pub fn refresh_profile_plugins_if_core_changed() -> Vec<String> {
             );
         }
     }
-    cleared
+    CoreChange { from: prev, to: cur, cleared }
 }
 
 /// home/profiles 下含 package.json 的 profile 名单（插件补装的目标集合）。
@@ -1155,6 +1180,162 @@ pub fn install_profile_plugins(profiles: &[String], why: &str) -> Result<(), Str
             failures.join("；")
         ))
     }
+}
+
+/// profile 的 package.json 里精确钉在 `version` 上的官方插件依赖（`@deepseek-ai/dsh-*`）：
+/// (包名, 版本)，按包名排序。范围写法（`^`、`>=`）、路径写法（`file:`）与别的发布者的包都不算。
+fn official_deps_pinned_to(package_json: &str, version: &str) -> Vec<(String, String)> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(package_json) else {
+        return Vec::new();
+    };
+    let Some(deps) = value.get("dependencies").and_then(|d| d.as_object()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = deps
+        .iter()
+        .filter_map(|(name, spec)| Some((name.clone(), spec.as_str()?.to_owned())))
+        .filter(|(name, spec)| name.starts_with("@deepseek-ai/dsh-") && spec == version)
+        .collect();
+    out.sort();
+    out
+}
+
+/// 一条官方命令的结果：是否成功；失败时的输出（写文案用）。
+type OfficialOutcome = (bool, String);
+
+/// 核心版本变化后，把各 profile 里精确钉在**旧核心版本**上的官方插件（`@deepseek-ai/dsh-*`）
+/// 用官方命令换到与新核心同版本：`dsh plugin --profile <p> add <包>@<新核心版本>`。
+///
+/// 为什么（2026-12-06 真机，0.2.3-alpha.3 → alpha.4）：经插件管理页装的官方插件是精确钉版的，
+/// 新核心的兼容性检查会拒绝旧版本（`installation rejected: Plugin … is incompatible with
+/// dsh …`），启动时 `skipping profile bundle`——飞书渠道整个不加载，而壳只在日志里留了一行。
+/// 官方插件与核心同线发布（同一天都有 `@<新核心版本>` 的发布件），对齐到同版本就是上游预期的
+/// 组合。没有同版本发布件时官方命令会失败：保持原样并如实报告，不替用户做「接受风险」的豁免
+/// （那是 `dsh plugin allow-version --accept-risk`，得本人决定）。非官方插件（@dsh-extra/*、
+/// dsh-yuyi 等）用的是版本范围，不动。
+///
+/// 返回（已对齐的「profile：包@版本」，没对齐的「profile：包 仍是 旧版本（原因）」）。
+pub fn align_official_plugins(profiles: &[String], change: &CoreChange) -> (Vec<String>, Vec<String>) {
+    let pinned = pinned_official_plugins(profiles, &change.from);
+    if pinned.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    // `dsh plugin add` 内部拉 pnpm——先把 pnpm 备进便携运行时（同 install_profile_plugins）
+    if let Err(e) = ensure_pnpm_available() {
+        return (Vec::new(), vec![format!("pnpm 不可用，无法对齐官方插件：{e}")]);
+    }
+    let mut log = runtime::open_log_append();
+    align_pinned_with(&pinned, &change.to, &mut |profile, spec| {
+        let Some(mut c) = dsh_cli_command() else {
+            return (false, "便携运行时未就绪".to_string());
+        };
+        c.args(["plugin", "--profile", profile, "add", spec]);
+        match no_window(&mut c).output() {
+            Ok(o) => {
+                tee_bytes(&mut log, &o.stdout);
+                tee_bytes(&mut log, &o.stderr);
+                (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+            }
+            Err(e) => (false, e.to_string()),
+        }
+    })
+}
+
+/// 各 profile 里钉在 `version` 上的官方插件：(profile，[(包，旧版本)])，profile 按传入顺序。
+fn pinned_official_plugins(profiles: &[String], version: &str) -> Vec<(String, Vec<(String, String)>)> {
+    if version.is_empty() {
+        return Vec::new();
+    }
+    profiles
+        .iter()
+        .filter_map(|name| {
+            let text = std::fs::read_to_string(dsh_home().join("profiles").join(name).join("package.json")).ok()?;
+            let pins = official_deps_pinned_to(&text, version);
+            (!pins.is_empty()).then(|| (name.clone(), pins))
+        })
+        .collect()
+}
+
+/// 对齐的主体，命令的执行方式由调用方给（真实环境是 dsh CLI；测试换成假件）。每条命令之后
+/// 回读 package.json，以依赖声明为准：声明已是新版本才算对齐（退出码非零只留日志）；
+/// 官方命令「成功结束」但声明没变的，不算对齐。
+fn align_pinned_with(
+    pinned: &[(String, Vec<(String, String)>)],
+    to: &str,
+    run: &mut dyn FnMut(&str, &str) -> OfficialOutcome,
+) -> (Vec<String>, Vec<String>) {
+    let mut aligned = Vec::new();
+    let mut failed = Vec::new();
+    let mut log = runtime::open_log_append();
+    // 最多两遍。官方命令装完后做兼容性检查：这次命令新装进来的不兼容插件会让整条命令被拒并
+    // 回滚（2026-12-12 用 0.3.0-alpha.1 实测：插件目录刚被清空时，第一条 add 把其余旧版插件
+    // 一并装回，被拒后 package.json 原样恢复），而已经在 node_modules 里的旧版插件只告警。
+    // 所以第一遍没对齐的在第二遍再试一次——那时其余的都已换到新版本。
+    let mut pending: Vec<(String, String, String)> = pinned
+        .iter()
+        .flat_map(|(profile, pins)| pins.iter().map(move |(pkg, old)| (profile.clone(), pkg.clone(), old.clone())))
+        .collect();
+    for pass in 0..2 {
+        let mut retry = Vec::new();
+        for (profile, pkg, old) in pending {
+            let spec = format!("{pkg}@{to}");
+            let again = if pass == 0 { "" } else { "（重试）" };
+            if let Some(f) = log.as_mut() {
+                use std::io::Write;
+                let _ = writeln!(f, "[自愈] 官方插件随核心对齐（{profile}）：{pkg} {old} → {to}{again}…");
+            }
+            let (ok, output) = run(&profile, &spec);
+            // 以结果为准：依赖声明已经是新版本才算对齐
+            let declared = std::fs::read_to_string(dsh_home().join("profiles").join(&profile).join("package.json"))
+                .ok()
+                .is_some_and(|text| official_deps_pinned_to(&text, to).iter().any(|(p, _)| p == &pkg));
+            if declared {
+                if !ok {
+                    if let Some(f) = log.as_mut() {
+                        use std::io::Write;
+                        let _ = writeln!(
+                            f,
+                            "[warn] 官方插件已对齐，但官方命令退出码非零（{profile}：{spec}）：{}",
+                            npm_failure_text(&output)
+                        );
+                    }
+                }
+                aligned.push(format!("{profile}：{spec}"));
+                continue;
+            }
+            let why = if ok { "官方命令结束了，但依赖声明没有变".to_string() } else { npm_failure_text(&output) };
+            retry.push((profile, pkg, old, why));
+        }
+        if retry.is_empty() {
+            return (aligned, failed);
+        }
+        failed = retry.iter().map(|(profile, pkg, old, why)| format!("{profile}：{pkg} 仍是 {old}（{why}）")).collect();
+        pending = retry.into_iter().map(|(profile, pkg, old, _)| (profile, pkg, old)).collect();
+    }
+    (aligned, failed)
+}
+
+/// 对齐结果的用户文案（通知用）：说清核心从哪到哪、哪些官方插件跟上了、哪些没有以及后果。
+pub fn align_notice(change: &CoreChange, aligned: &[String], failed: &[String]) -> String {
+    let mut parts = Vec::new();
+    if !aligned.is_empty() {
+        parts.push(format!(
+            "DSH 核心 {} → {}：已把 {} 个官方插件更新到与新核心同版本（官方插件随核心精确钉版，\
+             旧版本会被新核心的兼容性检查跳过）：{}",
+            change.from,
+            change.to,
+            aligned.len(),
+            aligned.join("；")
+        ));
+    }
+    if !failed.is_empty() {
+        parts.push(format!(
+            "{} 个官方插件没有对齐，保持原版本，新核心会跳过它们（可在插件管理页更新）：{}",
+            failed.len(),
+            failed.join("；")
+        ));
+    }
+    parts.join("\n")
 }
 
 /// 安装便携运行时（幂等）：Node 缺则下载解压，dsh 缺则 npm -g 安装固定版本。
@@ -2860,6 +3041,121 @@ mod tests {
         }
     }
 
+    /// 只有「精确钉在给定版本上的 @deepseek-ai/dsh-*」才算数：范围、路径、别的发布者的包都不算。
+    #[test]
+    fn official_deps_are_found_only_when_pinned_exactly() {
+        let package_json = r#"{
+            "name": "web", "private": true,
+            "dependencies": {
+                "@deepseek-ai/dsh-wecom": "0.2.3-alpha.4",
+                "@deepseek-ai/dsh-feishu": "0.2.3-alpha.4",
+                "@deepseek-ai/dsh-tencent-docs": "^0.2.3",
+                "@deepseek-ai/dsh-tencent-meeting": "file:../x.tgz",
+                "@deepseek-ai/dsh-other": "0.2.3-alpha.3",
+                "@dsh-extra/dsh-twin": "file:../../.suite-tarballs/dsh-twin-latest.tgz",
+                "dsh-yuyi": "file:../../.suite-tarballs/dsh-yuyi-latest.tgz",
+                "other-plugin": "1.2.3"
+            }
+        }"#;
+        let pins = official_deps_pinned_to(package_json, "0.2.3-alpha.4");
+        assert_eq!(
+            pins,
+            vec![
+                ("@deepseek-ai/dsh-feishu".to_string(), "0.2.3-alpha.4".to_string()),
+                ("@deepseek-ai/dsh-wecom".to_string(), "0.2.3-alpha.4".to_string()),
+            ]
+        );
+        assert!(official_deps_pinned_to(package_json, "0.3.0-alpha.1").is_empty());
+        assert!(official_deps_pinned_to("{ not json", "0.2.3-alpha.4").is_empty());
+        assert!(official_deps_pinned_to(r#"{"name":"web"}"#, "0.2.3-alpha.4").is_empty());
+    }
+
+    /// 核心版本变化后官方插件随核心对齐：只动钉在旧核心版本上的 `@deepseek-ai/dsh-*`，命令是官方的
+    /// `plugin --profile <p> add <包>@<新核心版本>`；官方命令失败的保持原样并报告；命令「成功」但
+    /// 依赖声明没变的不算对齐；范围 / 路径 / 别的发布者的依赖，以及没钉旧版本的 profile，都不碰。
+    #[test]
+    fn aligning_official_plugins_follows_the_core() {
+        const NAME: &str = "install::tests::aligning_official_plugins_follows_the_core";
+        const WEB: &str = r#"{"name":"web","dependencies":{"@deepseek-ai/dsh-feishu":"0.2.3-alpha.4","@deepseek-ai/dsh-tencent-docs":"0.2.3-alpha.4","@deepseek-ai/dsh-wecom":"0.2.3-alpha.4","@dsh-extra/dsh-twin":"file:../../.suite-tarballs/a.tgz","@deepseek-ai/dsh-tencent-meeting":"^0.2.3","other":"1.0.0"}}"#;
+        const PLAIN: &str = r#"{"name":"plain","dependencies":{"@deepseek-ai/dsh-feishu":"0.3.0-alpha.1","other":"1.0.0"}}"#;
+        let Some(_) = runtime::tests::isolated_case(NAME, |dir| {
+            let profiles = runtime::tests::data_base(dir).join("dsh-desktop-app-data/home/profiles");
+            for (name, text) in [("web", WEB), ("plain", PLAIN)] {
+                std::fs::create_dir_all(profiles.join(name)).unwrap();
+                std::fs::write(profiles.join(name).join("package.json"), text).unwrap();
+            }
+        }) else {
+            return;
+        };
+        let profiles = vec!["plain".to_string(), "web".to_string()];
+        let change = CoreChange { from: "0.2.3-alpha.4".into(), to: "0.3.0-alpha.1".into(), cleared: profiles.clone() };
+
+        let pinned = pinned_official_plugins(&profiles, &change.from);
+        assert_eq!(pinned.len(), 1, "只有 web 钉了旧核心版本的官方插件：{pinned:?}");
+        assert_eq!(pinned[0].0, "web");
+        let names: Vec<&str> = pinned[0].1.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(names, ["@deepseek-ai/dsh-feishu", "@deepseek-ai/dsh-tencent-docs", "@deepseek-ai/dsh-wecom"]);
+        assert!(pinned_official_plugins(&profiles, "").is_empty(), "不知道旧核心版本时不对齐");
+
+        // 假的官方命令：记录每次调用。模仿真机的两点（2026-12-12 用 0.3.0-alpha.1 实测）：
+        // ① 插件目录刚清空后的第一条命令会把其余旧版插件一并装回，被兼容性检查拒绝并回滚——
+        //    什么都不改、退出码非零；此后已在 node_modules 里的旧版插件只告警。
+        // ② feishu 真的改依赖声明；tencent-docs「成功」却什么都不做；wecom 失败（没有同版本的发布件）。
+        let mut calls = Vec::new();
+        let mut installed = false;
+        let profiles_dir = dsh_home().join("profiles");
+        let mut run = |profile: &str, spec: &str| -> OfficialOutcome {
+            calls.push(format!("{profile} add {spec}"));
+            if !installed {
+                installed = true;
+                return (false, "dsh: installation rejected: Plugin X is incompatible with dsh 0.3.0-alpha.1\ndsh: restored package.json, pnpm-lock.yaml, and node_modules.".to_string());
+            }
+            let (pkg, version) = spec.rsplit_once('@').expect("包@版本");
+            let path = profiles_dir.join(profile).join("package.json");
+            match pkg {
+                "@deepseek-ai/dsh-tencent-docs" => (true, String::new()),
+                "@deepseek-ai/dsh-wecom" => (false, "dsh: installation rejected: no matching version\nERR_PNPM 404".to_string()),
+                _ => {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let next = text.replace(&format!("\"{pkg}\":\"0.2.3-alpha.4\""), &format!("\"{pkg}\":\"{version}\""));
+                    std::fs::write(&path, next).unwrap();
+                    (true, String::new())
+                }
+            }
+        };
+        let (aligned, failed) = align_pinned_with(&pinned, &change.to, &mut run);
+        assert_eq!(
+            calls,
+            vec![
+                "web add @deepseek-ai/dsh-feishu@0.3.0-alpha.1",
+                "web add @deepseek-ai/dsh-tencent-docs@0.3.0-alpha.1",
+                "web add @deepseek-ai/dsh-wecom@0.3.0-alpha.1",
+                "web add @deepseek-ai/dsh-feishu@0.3.0-alpha.1",
+                "web add @deepseek-ai/dsh-tencent-docs@0.3.0-alpha.1",
+                "web add @deepseek-ai/dsh-wecom@0.3.0-alpha.1",
+            ],
+            "逐个走官方命令，第一遍没对齐的第二遍重试；没钉旧版本的 profile 不发命令"
+        );
+        assert_eq!(aligned, vec!["web：@deepseek-ai/dsh-feishu@0.3.0-alpha.1".to_string()], "第一条被拒的 feishu 在第二遍对齐");
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[0].starts_with("web：@deepseek-ai/dsh-tencent-docs 仍是 0.2.3-alpha.4") && failed[0].contains("依赖声明没有变"), "{}", failed[0]);
+        assert!(failed[1].starts_with("web：@deepseek-ai/dsh-wecom 仍是 0.2.3-alpha.4") && failed[1].contains("installation rejected"), "{}", failed[1]);
+
+        let web = std::fs::read_to_string(profiles_dir.join("web/package.json")).unwrap();
+        assert!(web.contains(r#""@deepseek-ai/dsh-feishu":"0.3.0-alpha.1""#), "{web}");
+        assert!(web.contains(r#""@deepseek-ai/dsh-tencent-docs":"0.2.3-alpha.4""#) && web.contains(r#""@deepseek-ai/dsh-wecom":"0.2.3-alpha.4""#), "没对齐的保持原样：{web}");
+        assert!(web.contains(r#""@dsh-extra/dsh-twin":"file:../../.suite-tarballs/a.tgz""#) && web.contains(r#""@deepseek-ai/dsh-tencent-meeting":"^0.2.3""#) && web.contains(r#""other":"1.0.0""#), "别的依赖不动：{web}");
+        assert_eq!(std::fs::read_to_string(profiles_dir.join("plain/package.json")).unwrap(), PLAIN);
+
+        // 通知文案：说清核心从哪到哪、哪些跟上了、哪些没有
+        let notice = align_notice(&change, &aligned, &failed);
+        assert!(notice.contains("DSH 核心 0.2.3-alpha.4 → 0.3.0-alpha.1") && notice.contains("已把 1 个官方插件更新到与新核心同版本"), "{notice}");
+        assert!(notice.contains("web：@deepseek-ai/dsh-feishu@0.3.0-alpha.1") && notice.contains("2 个官方插件没有对齐") && notice.contains("新核心会跳过它们"), "{notice}");
+        // 没有钉旧核心版本的官方插件：什么都不做，也不去准备 pnpm
+        let none = CoreChange { from: "0.9.9".into(), to: "0.3.0-alpha.1".into(), cleared: profiles.clone() };
+        assert_eq!(align_official_plugins(&profiles, &none), (Vec::new(), Vec::new()));
+    }
+
     /// 行尾规范化：LF-only 就地改写成 CRLF（cmd 需要）；已是 CRLF 时幂等不动。
     #[test]
     fn normalize_bat_eol_rewrites_only_lf() {
@@ -3296,13 +3592,16 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         assert!(version_triple("0.2.3-alpha.2").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.2.3-alpha.3").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.2.3").unwrap() <= DSH_MAX_ADAPTED);
+        // 0.3.0 线（2026-12-12 复查 0.3.0-alpha.1 后放行）：alpha 与正式都在适配线内
+        assert!(version_triple("0.3.0-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
+        assert!(version_triple("0.3.0").unwrap() <= DSH_MAX_ADAPTED);
         // 0.1.x 全系列 ≤ (0,2,3)：放行（历史基线都在适配线内）
         assert!(version_triple("0.1.7-rc.2").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.1.8").unwrap() <= DSH_MAX_ADAPTED);
-        // 预发布段按其所属三元组参与比较：0.2.4-alpha 起视为需要壳配套适配——必须拦
-        assert!(version_triple("0.2.4-alpha.1").unwrap() > DSH_MAX_ADAPTED);
-        assert!(version_triple("0.2.4").unwrap() > DSH_MAX_ADAPTED);
-        assert!(version_triple("0.3.0").unwrap() > DSH_MAX_ADAPTED);
+        // 预发布段按其所属三元组参与比较：0.3.1-alpha 起视为需要壳配套适配——必须拦
+        assert!(version_triple("0.3.1-alpha.1").unwrap() > DSH_MAX_ADAPTED);
+        assert!(version_triple("0.3.1").unwrap() > DSH_MAX_ADAPTED);
+        assert!(version_triple("0.4.0").unwrap() > DSH_MAX_ADAPTED);
         // 0.1.6 系列（含 alpha/正式）≤ 当前适配线：放行（2026-09-09 评估
         // 11 个依赖包零 diff，零破坏后放行）
         assert!(version_triple("0.1.6-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
