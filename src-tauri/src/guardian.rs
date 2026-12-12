@@ -365,6 +365,21 @@ pub fn classify_line(line: &str) -> Option<RuleHit> {
                 .into(),
         });
     }
+    // 运行时升级失败且报错里带 EBUSY：npm 改写运行时目录时有文件被进程占用（2026-12-12 真机：
+    // 旧运行时 0.2.3-alpha.4 的电脑操作共享服务还在运行，exe 就在 npm 要改名的目录里；壳
+    // v0.1.97 起在改写运行时之前先停掉它）。与上面的 EPERM 分开立案：提权不解决这个错，
+    // 指引里不能再让人去提权（那次就是以管理员身份运行报的）。无自动动作，立案留证 + 指引。
+    if line.starts_with("[upgrade] 失败") && line.contains("EBUSY") {
+        return Some(RuleHit {
+            category: "runtime_upgrade_busy",
+            severity: "error",
+            diagnosis: "DSH 运行时升级失败：npm 改写运行时目录时有文件被进程占用（EBUSY）".into(),
+            action: None,
+            advice: "提权不解决这个错。完全退出 DSH Desktop（连同托盘图标）后重新打开，再升级\
+                     一次；占用的文件路径见运行时日志 [upgrade] / [npm] 段落"
+                .into(),
+        });
+    }
     // profile bundle 失联：核心更新清空/迁移丢失 → 补装 profile 插件。
     // 「skipping」前缀 = dsh 主动跳过继续跑（非致命），降级 warn 避免错误级噪音
     if line.contains("cannot resolve profile bundle") {
@@ -582,6 +597,10 @@ fn resolve_issue(app: &tauri::AppHandle, id: u64, note: &str) {
 fn success_resolve_categories(line: &str) -> Vec<&'static str> {
     if line.contains("[install-all] done (") {
         return vec!["suite_install_failed", "profile_bundle"];
+    }
+    // 升级失败案（写入被拒 / 文件被占用）：之后升级成功即闭环，否则台账永久 pending
+    if line.starts_with("[upgrade] 完成") {
+        return vec!["runtime_upgrade_blocked", "runtime_upgrade_busy"];
     }
     Vec::new()
 }
@@ -1501,6 +1520,30 @@ mod tests {
         assert!(classify_line("[数字分身] install-all.bat 退出码=Some(0)").is_none());
         assert!(classify_line("[数字分身] 插件校验通过，正在重启 DSH 加载套件…").is_none());
         assert!(classify_line("[install-all] done (11 links verified)! Restart dsh web to load plugins.").is_none());
+    }
+
+    /// 运行时升级失败：文件被进程占用（EBUSY）与写入被拒（EPERM）分开立案——前者提权不解决，
+    /// 2026-12-12 真机就是以管理员身份运行报的，指引里不能再让人去提权；之后升级成功两类案
+    /// 自动结案。
+    #[test]
+    fn upgrade_failure_separates_busy_files_from_access_refusal() {
+        let hit = classify_line(
+            "[upgrade] 失败：DSH v0.3.0-alpha.1 安装失败：npm 退出码非零：npm error code EBUSY | npm error syscall rename",
+        )
+        .unwrap();
+        assert_eq!(hit.category, "runtime_upgrade_busy");
+        assert_eq!(hit.action, None);
+        assert!(hit.diagnosis.contains("EBUSY"));
+        assert!(hit.advice.contains("完全退出") && !hit.advice.contains("提权后"), "{}", hit.advice);
+
+        let hit = classify_line("[upgrade] 失败：npm 退出码非零：npm error code EPERM").unwrap();
+        assert_eq!(hit.category, "runtime_upgrade_blocked");
+
+        assert_eq!(
+            success_resolve_categories("[upgrade] 完成：DSH 运行时已升级到 v0.3.0-alpha.1（原 0.2.3-alpha.4）"),
+            vec!["runtime_upgrade_blocked", "runtime_upgrade_busy"]
+        );
+        assert!(success_resolve_categories("[upgrade] 开始（托盘入口）").is_empty());
     }
 
     /// 成功回写：安装器成功收尾 → 失败案与 profile_bundle 未决案自动结案。

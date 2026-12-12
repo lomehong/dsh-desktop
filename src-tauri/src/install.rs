@@ -349,17 +349,31 @@ pub(crate) fn failure_summary(text: &str) -> String {
     s
 }
 
-/// 文本里是否出现「文件访问被拒/被占用」的错误码。只识别错误码，不猜来源。
+/// 文本里是否出现「文件访问被拒」的错误码（EPERM / EACCES）。只识别错误码，不猜来源。
+///
+/// EBUSY 不在其中：那是「文件正被别的进程占用」，不是写入被拒——2026-12-12 真机以管理员
+/// 身份运行，托盘升级 0.2.3-alpha.4 → 0.3.0-alpha.1 仍报 EBUSY，界面却照这句去提示提权。
 pub(crate) fn is_access_refused(text: &str) -> bool {
-    text.contains("EPERM") || text.contains("EACCES") || text.contains("EBUSY")
+    text.contains("EPERM") || text.contains("EACCES")
 }
 
-/// npm 失败时的用户可见文案：摘要，外加访问被拒时的提示。
+/// 文本里是否出现「文件被进程占用」的错误码（EBUSY: resource busy or locked）。
+pub(crate) fn is_file_in_use(text: &str) -> bool {
+    text.contains("EBUSY")
+}
+
+/// npm 失败时的用户可见文案：摘要，外加按错误码给的提示（文件被占用 / 访问被拒 / 不提示）。
 /// 「提权后写入正常」是 2026-12-02 在一台机器上实测到的（未提权时应用自带 Node 写任何
 /// 路径被拒，提权后官方安装命令成功），拒绝的来源未查明——所以只说「可先尝试」。
 fn npm_failure_text(text: &str) -> String {
     let summary = failure_summary(text);
-    if is_access_refused(&summary) {
+    if is_file_in_use(&summary) {
+        format!(
+            "npm 退出码非零：{summary}。运行时文件正被某个进程占用（不是写入被拒，提权对这个错\
+             无效）。壳会先停掉本应用运行时里的电脑操作后端进程；仍报这个错时，请完全退出 \
+             DSH Desktop（连同托盘图标）后重新打开再试"
+        )
+    } else if is_access_refused(&summary) {
         format!(
             "npm 退出码非零：{summary}。应用内写文件被拒时可先尝试以管理员身份运行 DSH Desktop\
              （拒绝的来源未查明）"
@@ -367,6 +381,23 @@ fn npm_failure_text(text: &str) -> String {
     } else {
         format!("npm 退出码非零：{summary}")
     }
+}
+
+/// 改写运行时目录（npm 装包、整个删掉重装 Node）之前调用：先停掉从这棵树里跑起来的官方电脑
+/// 操作 helper 并等它退出。它的 exe 就在这棵树里，不停掉的话 npm 挪目录、删目录都会撞上
+/// 「文件被占用」——2026-12-12 真机：dsh 0.2.3-alpha.4 的共享服务在 dsh 服务停了之后还留着
+/// （经 Explorer 拉起，落在壳的进程树之外），以管理员身份升级到 0.3.0-alpha.1 连报两次
+/// `EBUSY: resource busy or locked, rename`。停不下来就别往下走：npm 反正会失败，还要白等几分钟。
+fn stop_runtime_helpers(node_dir: &Path, why: &str) -> Result<(), String> {
+    let (_, alive) = crate::cua_shared_service::stop_under_dir(node_dir, why);
+    if alive.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "运行时目录里的官方电脑操作进程没能停下（pid {}），它占着的文件没法改写。请完全退出 \
+         DSH Desktop（连同托盘图标）后重新打开再试",
+        alive.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+    ))
 }
 
 /// 所有平台使用自带 Node + npm-cli.js，配置与缓存收进应用目录，不回退系统 npm。
@@ -651,6 +682,9 @@ fn npm_install_dsh_once(version: &str, registry: &str) -> Result<(), String> {
         use std::io::Write;
         let _ = writeln!(f, "[npm] registry={registry} target={version}");
     }
+    // 先停掉从这棵树里跑起来的官方电脑操作 helper：它的 exe 就在 npm 要改写的目录里，
+    // 留着就是 EBUSY（见 stop_runtime_helpers）
+    stop_runtime_helpers(&node_dir, "npm 改写运行时之前")?;
     stash_cua_native();
     let mut c = npm_command()?;
     c.args(["install", "-g", &format!("@deepseek-ai/dsh@{version}"), "--prefix"])
@@ -1396,6 +1430,8 @@ fn install_runtime_inner(app: &tauri::AppHandle) -> Result<(), String> {
         // ⚠ 目录本来就不存在（全新首装，CI 冒烟 scratch LOCALAPPDATA 实证
         // v0.1.82 连红）是正常路径，必须放行——只拦「存在但删不掉」。
         stash_cua_native(); // node 目录即将整树重建，先缓存自建 cua 原生 exe
+        // 同一个道理：旧运行时里的官方电脑操作 helper 若还在跑，它的 exe 占着目录，删到一半就废
+        stop_runtime_helpers(&node_dir, "重装便携 Node 之前")?;
         if node_dir.exists() {
             if let Err(e) = std::fs::remove_dir_all(&node_dir) {
                 return Err(format!(
@@ -3538,6 +3574,17 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         let t = npm_failure_text(eperm);
         assert!(t.contains("EPERM") && t.contains("_cacache"), "{t}");
         assert!(t.contains("管理员身份运行"), "{t}");
+        assert!(is_access_refused(&failure_summary(eperm)));
+        // 2026-12-12 真机形态：旧运行时的电脑操作共享服务还开着，npm 挪不了它的 exe。这不是
+        // 写入被拒——以管理员身份运行照样报——文案里不能再出现提权提示
+        let ebusy = "npm error code EBUSY\nnpm error syscall rename\n\
+                     npm error path C:\\x\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\n\
+                     npm error errno -4082\n";
+        let b = npm_failure_text(ebusy);
+        assert!(b.contains("EBUSY") && b.contains("dsh-cua-windows"), "{b}");
+        assert!(b.contains("占用") && !b.contains("管理员身份运行"), "{b}");
+        assert!(!is_access_refused(&failure_summary(ebusy)));
+        assert!(is_file_in_use(&failure_summary(ebusy)));
         let other = npm_failure_text("npm error code E404\nnpm error 404 Not Found");
         assert!(other.contains("E404") && !other.contains("管理员身份运行"), "{other}");
         assert_eq!(npm_failure_text(""), "npm 退出码非零：无输出");
