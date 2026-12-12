@@ -609,57 +609,69 @@ fn npm_install_dsh(version: &str) -> Result<(), String> {
     Err(format!("DSH v{version} 安装失败：{last_err}"))
 }
 
-/// 探测已装便携 dsh 的 web 命令是否接受 --no-open。
-/// 防 npmmirror 镜像滞后返回缺该 flag 的旧 tarball（真实故障：装到 alpha.4 但无 --no-open）。
+/// 已装的便携 dsh 是否接受 `--no-open`：读 `@deepseek-ai/dsh-web-app` 包里的源码，不起进程。
 ///
-/// ⚠️ 不得用 `.output()` 同步等待：`web --help` 也走完整 compose（写 cordis.yml、
-/// 挂载插件树），当该写入被环境拦截（2026-11-05 真实故障：写入被系统级挂起）
-/// 时探测进程零输出挂死，`.output()` 永久阻塞 → 壳启动卡死在这一行，主服务
-/// 从未 spawn，UI 无限转圈。改为 spawn + 15 秒轮询超时：超时击杀并按「支持」
-/// 放行（0.2.x 全支持；真缺失时 spawn 侧有 unknown option 崩溃自愈兜底）。
+/// 防 npmmirror 镜像滞后返回缺该 flag 的旧 tarball（2026-09 真实故障：装到 alpha.4 但无
+/// --no-open）。2026-12-12 之前是起一个 `dsh web --help` 看输出，15 秒不退按「支持」放行。
+/// 那条命令也走完整 compose，在一台实机上从不结束：应用日志里「web --help 探测 15 秒未退出」
+/// 自 11-06 起出现 54 次，每次启动两条（resolve_launch 与 spawn 各探一次）——每次启动白等
+/// 30 秒，这项自愈在那台机器上也从未真正判定过（同一运行时在空 home 里不到一秒就退出）。
+/// 选项定义就在包里（0.3.0-alpha.1 是 `lib/startup.js` 的 `.option("--no-open", …)`），读文件
+/// 即可：启动器自己解析的就是这份代码；也不再有「探测进程顺带 compose、改写 profile」的副作用，
+/// 更不会卡住启动（2026-11-05 就为它加过 15 秒超时：compose 的写入被环境拦截时，`.output()`
+/// 同步等待的壳整卡在这一行）。
+///
+/// 读不到（运行时没就绪、包不在、`lib` 下没有可读的 JS 源码）按「支持」：无从判断时不触发重装。
 pub fn web_supports_no_open() -> bool {
-    use std::io::Write;
-    let node = runtime::node_exe();
-    let bin = runtime::dsh_bin_js();
-    if !node.exists() || !bin.exists() {
-        return true; // 无可探测对象，视为支持（后续启动自检会兜底）
+    let Some(package) = runtime::dsh_package_dir() else {
+        return true;
+    };
+    // 与 bundled_helper_exe 同一顺序：嵌套在 dsh 包自己的 node_modules 下的那份优先（Node 解析时
+    // 它先于平铺在 @deepseek-ai 下的那份），这个位置没有可读的源码再看另一种布局
+    let hoisted = package
+        .parent()
+        .and_then(Path::parent)
+        .map(|modules| modules.join("@deepseek-ai").join("dsh-web-app"));
+    for dir in [Some(package.join("node_modules").join("@deepseek-ai").join("dsh-web-app")), hoisted]
+        .into_iter()
+        .flatten()
+    {
+        match package_mentions_no_open(&dir.join("lib")) {
+            Some(found) => return found,
+            None => continue,
+        }
     }
-    let mut c = Command::new(&node);
-    c.arg(&bin).args(["web", "--help"]);
-    if runtime::configure_command(&mut c).is_err() { return false; }
-    let Ok(mut child) = no_window(&mut c)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn() else { return true; };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break, // 正常退出，收集输出判定
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    // 探测挂死（compose 被环境拦截的典型形态）：击杀并放行
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    if let Some(mut log) = runtime::open_log_append() {
-                        let _ = writeln!(
-                            log,
-                            "[warn] web --help 探测 15 秒未退出（compose 可能被环境拦截），按支持 --no-open 放行"
-                        );
-                    }
-                    return true;
+    true
+}
+
+/// `dsh-web-app` 包的 `lib` 目录下有没有 JS 源码提到 `--no-open`。不认固定文件名：选项定义
+/// 挪了位置照样看得到，免得上游重构一次、壳就误判成「不支持」而每次启动都重装。不钻进
+/// 包自己的 node_modules（依赖里碰巧提到这个字符串不算数）。一份源码都没读到返回 None。
+pub(crate) fn package_mentions_no_open(lib: &Path) -> Option<bool> {
+    let mut seen = false;
+    let mut stack = vec![lib.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() {
+                if entry.file_name() != "node_modules" {
+                    stack.push(path);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                continue;
             }
-            Err(_) => return true,
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !name.ends_with(".js") && !name.ends_with(".mjs") && !name.ends_with(".cjs") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            seen = true;
+            if text.contains("--no-open") {
+                return Some(true);
+            }
         }
     }
-    match child.wait_with_output() {
-        Ok(o) => {
-            let s = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-            s.contains("--no-open")
-        }
-        Err(_) => true,
-    }
+    seen.then_some(false)
 }
 
 /// 强制从官方源重装基线 dsh（镜像包不完整时的自愈手段）。
@@ -3104,6 +3116,114 @@ mod tests {
         assert!(official_deps_pinned_to(package_json, "0.3.0-alpha.1").is_empty());
         assert!(official_deps_pinned_to("{ not json", "0.2.3-alpha.4").is_empty());
         assert!(official_deps_pinned_to(r#"{"name":"web"}"#, "0.2.3-alpha.4").is_empty());
+    }
+
+    /// `--no-open` 的判定扫的是 `dsh-web-app` 包 `lib` 下的全部 JS 源码：读到了却没有才是「不支持」
+    /// （镜像滞后给的旧包）；一份都没读到等于无从判断；文档与依赖里的同名碰巧不算。
+    #[test]
+    fn no_open_is_judged_from_the_package_sources() {
+        let dir = std::env::temp_dir().join(format!("dsh-desktop-no-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = dir.join("lib");
+        let put = |rel: &str, text: &str| {
+            let file = lib.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+
+        assert_eq!(package_mentions_no_open(&lib), None, "lib 不存在：无从判断");
+        std::fs::create_dir_all(&lib).unwrap();
+        assert_eq!(package_mentions_no_open(&lib), None, "没有 JS 源码：无从判断");
+
+        // 已装 0.3.0-alpha.1 的 lib/startup.js 第 25 行（选项定义所在）
+        put(
+            "startup.js",
+            "return new Command().name(\"dsh --profile web\").option(\"--host <host>\", \"bind address\")\
+             .option(\"--no-open\", \"do not open the Web UI in the default browser\");",
+        );
+        assert_eq!(package_mentions_no_open(&lib), Some(true));
+
+        std::fs::remove_file(lib.join("startup.js")).unwrap();
+        // 已装 0.3.0-alpha.1 的 lib/index.js 第 184 行（提示语里提到了它）
+        put("index.js", "console.log(\"dsh web: opening the default browser; pass --no-open to disable\");");
+        assert_eq!(package_mentions_no_open(&lib), Some(true));
+
+        std::fs::remove_file(lib.join("index.js")).unwrap();
+        put("startup.js", "return new Command().name(\"dsh --profile web\").option(\"--host <host>\", \"bind address\");");
+        put("README.md", "pass --no-open to disable");
+        put("node_modules/dep/index.js", "const x = '--no-open';");
+        assert_eq!(package_mentions_no_open(&lib), Some(false), "读到源码却没有 = 旧包不支持");
+
+        put("sub/dir/cli.mjs", ".option('--no-open')");
+        assert_eq!(package_mentions_no_open(&lib), Some(true), "定义挪到子目录、换成 mjs 也看得到");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 判定读的是运行时树里真实在位的那份包：嵌套布局优先于平铺布局；包不在或源码读不出时
+    /// 无从判断，按支持（不触发重装）；真的旧包才报不支持。以前这里是起一个 `dsh web --help`
+    /// 等它退出——2026-12-12 真机上它从不结束，每次启动白等 30 秒。
+    #[test]
+    fn web_supports_no_open_reads_the_installed_web_app_package() {
+        const NAME: &str = "install::tests::web_supports_no_open_reads_the_installed_web_app_package";
+        const STARTUP: &str = ".option(\"--no-open\", \"do not open the Web UI in the default browser\")";
+        const INDEX: &str = "console.log(\"dsh web: opening the default browser; pass --no-open to disable\");";
+        const STALE: &str = ".option(\"--host <host>\", \"bind address\")";
+        let Some(_) = runtime::tests::isolated_case(NAME, |dir| {
+            // 运行时就绪与否只看这三个文件在不在
+            let root = runtime::tests::data_base(dir).join("dsh-desktop-app-data");
+            let node = root.join("node");
+            let (node_exe, modules) = if cfg!(windows) {
+                (node.join("node.exe"), node.join("node_modules"))
+            } else {
+                (node.join("bin/node"), node.join("lib/node_modules"))
+            };
+            for file in [node_exe, modules.join("npm/bin/npm-cli.js"), modules.join("@deepseek-ai/dsh/lib/bin.js")] {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "").unwrap();
+            }
+        }) else {
+            return;
+        };
+        let package = runtime::dsh_package_dir().expect("隔离的运行时应已就绪");
+        let nested = package.join("node_modules/@deepseek-ai/dsh-web-app/lib");
+        let hoisted = package.parent().unwrap().join("dsh-web-app/lib");
+        let put = |dir: &Path, file: &str, text: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        };
+
+        assert!(web_supports_no_open(), "包还不在：无从判断，按支持，不触发重装");
+        put(&hoisted, "index.js", INDEX);
+        assert!(web_supports_no_open(), "平铺布局的 index.js 里提到了这个选项");
+        put(&nested, "startup.js", STALE);
+        assert!(!web_supports_no_open(), "嵌套的那份优先：它的选项里没有 --no-open");
+        put(&nested, "index.js", INDEX);
+        assert!(web_supports_no_open(), "同一份包里另一份源码提到了它");
+        std::fs::remove_file(nested.join("index.js")).unwrap();
+        std::fs::remove_file(nested.join("startup.js")).unwrap();
+        assert!(web_supports_no_open(), "嵌套位置没有可读的源码时看平铺布局");
+        std::fs::remove_dir_all(hoisted.parent().unwrap()).unwrap();
+        assert!(web_supports_no_open(), "哪里都没有可读的源码：无从判断，按支持");
+    }
+
+    /// 对着本机真实安装的运行时树只读核对（默认跳过；不设环境变量时什么都不做，不碰真实文件）：
+    /// `DSH_TEST_REAL_RUNTIME=1 cargo test web_supports_no_open_against_the_real_runtime -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn web_supports_no_open_against_the_real_runtime() {
+        if std::env::var("DSH_TEST_REAL_RUNTIME").as_deref() != Ok("1") {
+            return;
+        }
+        let package = runtime::dsh_package_dir().expect("本机应有已就绪的便携运行时");
+        let web_app = package.join("node_modules").join("@deepseek-ai").join("dsh-web-app");
+        let found = package_mentions_no_open(&web_app.join("lib"));
+        eprintln!(
+            "dsh {}：{} 的 lib 提到 --no-open = {found:?}",
+            installed_dsh_version().as_deref().unwrap_or("?"),
+            web_app.display()
+        );
+        assert_eq!(found, Some(true), "真实运行时的 dsh-web-app/lib 里应能看到 --no-open");
+        assert!(web_supports_no_open());
     }
 
     /// 核心版本变化后官方插件随核心对齐：只动钉在旧核心版本上的 `@deepseek-ai/dsh-*`，命令是官方的

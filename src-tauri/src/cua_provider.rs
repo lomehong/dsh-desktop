@@ -699,8 +699,12 @@ pub fn helper_out_of_date() -> bool {
 /// 包自己的 node_modules 下（应用自带运行时的形态），或平铺在 `@deepseek-ai` 下。不在位是 None。
 pub(crate) fn bundled_helper_exe() -> Option<PathBuf> {
     let package = runtime::dsh_package_dir()?;
-    [package.join("node_modules").join(WINDOWS_PLUGIN), package.parent()?.join(WINDOWS_PLUGIN)]
+    // 平铺的位置是 node_modules/@deepseek-ai/<包>：dsh 包目录往上两级才是 node_modules（2026-12-12
+    // 之前只往上了一级，拼出 …/@deepseek-ai/@deepseek-ai/<包>，这一种布局永远找不到）
+    let flat = package.parent().and_then(Path::parent).map(|modules| modules.join(WINDOWS_PLUGIN));
+    [Some(package.join("node_modules").join(WINDOWS_PLUGIN)), flat]
         .into_iter()
+        .flatten()
         .map(|dir| dir.join("native").join("bin").join("win-x64").join(HELPER_EXE))
         .find(|exe| exe.is_file())
 }
@@ -2602,6 +2606,32 @@ mod tests {
             .join(HELPER_EXE);
         make_helper(&exe);
         exe
+    }
+
+    /// 包自带 helper 的查找按 npm 的两种布局各找一次：应用自带运行时是嵌套在 dsh 包自己的
+    /// node_modules 下；平铺在 @deepseek-ai 下的那种以前把路径拼错了（多了一层 @deepseek-ai，
+    /// 永远找不到）。两处都有时嵌套的那份优先——与 Node 的解析顺序一致。
+    #[cfg(windows)]
+    #[test]
+    fn bundled_helper_is_found_in_both_npm_layouts() {
+        const NAME: &str = "cua_provider::tests::bundled_helper_is_found_in_both_npm_layouts";
+        let Some(_) = isolated_cua_setup(NAME) else {
+            return;
+        };
+        assert_eq!(bundled_helper_exe(), None, "前提：隔离环境里的包不带 helper");
+        let package = runtime::dsh_package_dir().unwrap();
+        let flat = package
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(WINDOWS_PLUGIN)
+            .join("native/bin/win-x64")
+            .join(HELPER_EXE);
+        make_helper(&flat);
+        assert_eq!(bundled_helper_exe(), Some(flat.clone()), "平铺在 @deepseek-ai 下的包");
+        let nested = make_bundled_helper();
+        assert_eq!(bundled_helper_exe(), Some(nested.clone()), "两处都有时嵌套的那份优先");
     }
 
     /// 运行时的 npm 包自带官方 helper（0.2.3-alpha.4 起）时的启动自检：已有的 `helperPath` 块改写
