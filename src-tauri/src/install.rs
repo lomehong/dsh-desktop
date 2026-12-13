@@ -19,36 +19,38 @@ use tauri::Manager;
 /// 解析成 alpha.2，缺 watchUserPatches 导出 → SyntaxError 启动即崩）。基线跟进
 /// 最新版 = 主子版本一致。根治需上游 exact 钉版或全局锁文件。
 ///
-/// 当前基线 0.3.0-alpha.1（2026-12-12 npm 逐包实测核查，跨小版本线 0.2.3 → 0.3.0）：
-/// 发布完整性 91/91 精确钉版子依赖全部在 registry（99 总依赖/91 钉版，vs alpha.4 的 98/90：
-/// +dsh-sdk-preset、+dsh-latest-reminder、+dsh-client-ui-exec-host，-dsh-deepseek-chat-import、
-/// -dsh-client-ui-environment；88 个钉版子包精确 bump 到 0.3.0-alpha.1，vendor caret 同线跟进
-/// cordis ~4.2.0-alpha.4 / schemastery ~3.20.0-alpha.4）。
-/// 集成面八项全存活且与 alpha.4 同位（隔离安装 664 包逐项 grep）。与 alpha.4 逐文件比对，壳
-/// 依赖的包里 dsh 主包 lib/、dsh-web-app、dsh-api-gateway、dsh-client-connection、dsh-app-boot
-/// 的 lib/ 零差异（认证、事件流、URL 打印、sanitizeProfile 原样），dsh-host-webserver 只差壳
-/// 自己打的 keep-alive 补丁：--no-open（web-app lib）/remote.mux（api-gateway
-/// lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/plugin --profile
-/// （dsh bin chunk:47）/Set-Cookie（host-webserver）/URL 打印
-/// `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url 兼容）/keep-alive
-/// 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver lib/index.js
-/// line 620 唯一命中——65s 补丁直接套用。dsh-app-boot
-/// `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表（lib/index.js:9841）
-/// ——禁插件救援直接套用。
-/// cua-windows：0.2.3-alpha.4 起 npm 包自带 x64 的官方 helper（0.3.0-alpha.1 仍是：86 个文件，
-/// 面向 .NET Framework 4.8，未签名），helper 的管道校验比较用户 SID——alpha.1→alpha.3 的两个
-/// 缺口（「npm 包缺原生 exe」「提权宿主连不上启动器自己拉起的共享服务」）已由上游补上，12-06
-/// 真机验证。壳的处置见 cua_provider.rs：包自带 helper 时官方流程原样走；包不带（0.2.3-alpha.3
-/// 及更早）时两条官方路线（`--cua-provider` / 托盘菜单）：① 按包 README 的源码路线构建 helper，
-/// 经官方 `helperPath` 接入；② 换成同版本的官方 Cua Driver 提供方。
+/// 当前基线 0.3.0-rc.1（2026-12-13 npm 逐包实测核查，对照已装 0.3.0-alpha.1）：
+/// 发布完整性 91/91 精确钉版子依赖全部在两个 registry（99 总依赖/96 个 @deepseek-ai/91 钉版，
+/// 与 alpha.1 同构；5 个 vendor 范围依赖随线跟进正式版 cordis ~4.2.0 / schemastery ~3.20.0 /
+/// cordis-plugin-{timer,loader,include}）。
+/// 集成面八项全存活且与 alpha.1 同位（隔离安装 815 包逐项 grep）：--no-open（web-app lib:184）/
+/// remote.mux（api-gateway lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/
+/// plugin --profile（dsh bin chunk bin-W6I3O0EG.js:47）/Set-Cookie（host-webserver lib/index.js
+/// 247/251）/URL 打印 `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url
+/// 兼容）/keep-alive 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver
+/// lib/index.js line 620 唯一命中（pristine；rc.1 自己没有 keepAliveTimeout）——65s 补丁直接
+/// 套用。dsh-app-boot `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表
+/// （lib/index.js:9841）——禁插件救援直接套用。与 alpha.1 逐文件比对，壳依赖的五个包
+/// dsh 主包 lib/、dsh-web-app、dsh-api-gateway、dsh-client-connection、dsh-app-boot 的 lib/
+/// 零差异（认证、事件流、URL 打印、sanitizeProfile 原样）。
+/// cua-windows：npm 包仍自带 x64 的官方 helper（86 个文件，面向 .NET Framework 4.8，未签名，
+/// 附逐文件哈希的 cua-helper.json）。rc.1 上游把共享服务生命周期改为**命名作业持有**：启动器
+/// `Connect` 建命名 kill-on-close 作业（安全描述符按用户授权，注释明说是为了让未提权宿主不被
+/// 提权宿主关在外面），把作业句柄 `HandTo` 给 `--host-pid` 指的宿主进程（dsh 服务），共享服务
+/// 以 `CREATE_BREAKAWAY_FROM_JOB` 脱离宿主自己的作业、加入命名作业；连接完成后启动器的句柄即
+/// 释放，唯一持有者是宿主进程——宿主退出、最后一份句柄关闭，服务自动结束（SharedJob.cs，
+/// 源码对照 tag dsh-v0.3.0-alpha.1 / rc.1）。JS 侧 `WindowsHelper` 多收 transport 参数，
+/// transport 为 pipe 时给启动器加 `--host-pid`。普通权限冒烟（按插件 spawn 形态）：管道
+/// +1292ms 就位、共享服务是启动器的直接子进程、收尾干净、helper 日志零失败。「服务残留锁住
+/// npm 改写目录」的场景（见 v0.1.97）在 rc.1 下随宿主退出自愈，stop_under_dir 退居保险。
 /// profile 插件：经插件管理页装的官方插件是精确钉版的，新核心会跳过旧版本——核心版本变化时
 /// 壳用官方命令把钉在旧核心版本上的官方插件对齐到新核心同版本（align_official_plugins）。
 /// Node：dsh 的 engines 是 `^24.22.3 || >=26.13.1`（alpha.4 起如此），壳自带 24.19.0，npm 只
-/// 告警（EBADENGINE）；0.3.0-alpha.1 的 CLI 在 24.19.0 上实测能跑（--version / web --help /
+/// 告警（EBADENGINE）；0.3.0-rc.1 的 CLI 在 24.19.0 上实测能跑（--version / web --help 3.6s /
 /// plugin --help）。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
-pub const DSH_VERSION: &str = "0.3.0-alpha.1";
+pub const DSH_VERSION: &str = "0.3.0-rc.1";
 /// 便携 Node 版本（dsh rc.x 的 zstd 要求需要 Node 24）。
 const NODE_VERSION: &str = "24.19.0";
 /// 固定自带包管理器版本，禁止因系统 pnpm 或 latest 跨大版本而改变安装行为。
@@ -126,6 +128,15 @@ const PNPM_VERSION: &str = "10.34.5";
 /// +client-ui-exec-host，-deepseek-chat-import/-client-ui-environment）；集成面八项全存活且
 /// 锚点与 alpha.4 同位，壳依赖的五个包 lib/ 零差异；sanitizeProfile 签名未变。DSH_MAX_ADAPTED
 /// 升到 (0,3,0)。核心变化时官方插件随核心对齐（align_official_plugins）同批落地。
+/// 0.3.0-rc.1 复查（2026-12-13，同线预发布 alpha.1→rc.1：隔离安装 815 包逐项 grep + 与已装
+/// alpha.1 逐文件比对）：91/91 钉版子依赖发布完整（99/96@deepseek-ai/91，同构；5 个 vendor
+/// 范围跟进正式版 cordis ~4.2.0 / schemastery ~3.20.0）；集成面八项全存活且与 alpha.1 同位，
+/// 壳依赖的五个包 lib/ 零差异；keep-alive 锚点 pristine line 620 唯一命中（rc.1 自身没有
+/// keepAliveTimeout）；sanitizeProfile 签名未变。cua-windows npm 包仍自带 helper（86 文件），
+/// 上游把共享服务生命周期改为命名 kill-on-close 作业持有（SharedJob.cs：宿主经 --host-pid
+/// 持句柄，宿主退出服务自灭；安全描述符按用户授权，提权/未提权宿主可共存）——「服务残留」
+/// 场景自愈，壳 stop_under_dir 退居保险。普通权限冒烟通过（管道 +1292ms、共享服务是启动器
+/// 直接子进程）。DSH_MAX_ADAPTED 维持 (0,3,0)。
 const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 3, 0);
 
 /// ⚠️ 运行时升级纪律（真实事故两次，教训见 docs/lessons/2026-09-15-runtime-upgrade-whilst-running.md）：
@@ -3759,8 +3770,9 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         assert!(version_triple("0.2.3-alpha.2").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.2.3-alpha.3").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.2.3").unwrap() <= DSH_MAX_ADAPTED);
-        // 0.3.0 线（2026-12-12 复查 0.3.0-alpha.1 后放行）：alpha 与正式都在适配线内
+        // 0.3.0 线（2026-12-12 复查 alpha.1、12-13 复查 rc.1 后放行）：预发布与正式都在适配线内
         assert!(version_triple("0.3.0-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
+        assert!(version_triple("0.3.0-rc.1").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.3.0").unwrap() <= DSH_MAX_ADAPTED);
         // 0.1.x 全系列 ≤ (0,2,3)：放行（历史基线都在适配线内）
         assert!(version_triple("0.1.7-rc.2").unwrap() <= DSH_MAX_ADAPTED);
