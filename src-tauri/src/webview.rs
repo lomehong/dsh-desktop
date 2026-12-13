@@ -1003,10 +1003,19 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
                 }
             }
             // 外部链接（含旧端口的失效地址）交给系统浏览器，绝不留在壳内
-            if url.scheme() == "http" || url.scheme() == "https" {
+            if new_window_opens_externally(&url) {
                 open_external(&u);
             }
             false
+        })
+        // window.open（target=_blank / 授权页 / 外链）不能像导航那样交给 on_navigation：
+        // 不注册处理器时 wry 默认全部静默拦截（见 new_window_opens_externally 的注释）。
+        // 策略与导航一致：http(s) 转系统浏览器后拒绝弹窗，壳内不出现第二个 webview。
+        .on_new_window(move |url, _features| {
+            if new_window_opens_externally(&url) {
+                open_external(url.as_str());
+            }
+            tauri::webview::NewWindowResponse::Deny
         })
         .build()?;
     use tauri_plugin_decorum::WebviewWindowExt;
@@ -1199,6 +1208,18 @@ pub fn taskbar_progress(app: &tauri::AppHandle, percent: Option<u8>, error: bool
     let _ = w.set_progress_bar(state);
 }
 
+/// `window.open`（新窗口请求）的策略：http(s) 一律转系统浏览器、壳内永不弹新窗。
+/// 提取成纯函数便于单测。
+/// 为什么必须处理（2026-12-13 真机故障：企业微信授权页永远停在「等待扫码授权」，自动打开
+/// 与「打开扫码页面」按钮都无响应）：wry 0.55 的 WebView2 `NewWindowRequested` 在壳没有注册
+/// 处理器时默认 `SetHandled(true)`——webview 里所有 `window.open` 被静默拦截。dsh 客户端的
+/// `openAuthorizationPage` 恰好就是 `window.open(url, "_blank", "noopener,noreferrer")`，而
+/// 服务的授权链接、`dsh web` 的自动打开、一切 target=_blank 的外部链接全走它。此前导航
+/// 处理器（on_navigation）只管顶层导航，管不到新窗口。
+pub(crate) fn new_window_opens_externally(url: &tauri::Url) -> bool {
+    url.scheme() == "http" || url.scheme() == "https"
+}
+
 /// 用系统默认程序打开 URL / 路径。
 /// Windows 走 rundll32 FileProtocolHandler 而非 cmd /C start：URL 里的 & 裸传给
 /// cmd 会被当命令分隔符截断（Rust 只对含空白的参数加引号；remote_account.rs
@@ -1227,6 +1248,19 @@ pub fn open_external(target: &str) {    #[cfg(windows)]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// window.open（新窗口请求）的策略：http(s) 转系统浏览器，其它一律不给弹。
+    /// 2026-12-13 真机：企业微信授权页的 `window.open` 因壳没有注册新窗口处理器被 wry
+    /// 静默拦截——授权页自动打开与按钮都无响应。这条测试钉住判定本身。
+    #[test]
+    fn new_window_policy_sends_http_https_outside() {
+        let open = |s: &str| new_window_opens_externally(&s.parse::<tauri::Url>().unwrap());
+        assert!(open("https://work.weixin.qq.com/ai/qc/gen?k=1&t=2"), "授权页应转系统浏览器");
+        assert!(open("http://127.0.0.1:4418/?token=x"), "http 也转出去（含旧端口失效地址）");
+        assert!(!open("tauri://localhost/index.html"), "壳内协议不得弹窗");
+        assert!(!open("about:blank"));
+        assert!(!open("file:///C:/x/index.html"));
+    }
 
     /// polyfill 的安全属性必须钉死：只补缺（存在原生实现时绝不覆盖）、
     /// 依赖 crypto.getRandomValues 同源随机、实现 UUIDv4 的版本/变体位。
