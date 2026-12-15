@@ -476,21 +476,6 @@ fn spec_for_remote(ctx: &MenuContext) -> MenuSpec {
     }
 }
 
-/// 托盘「电脑操作」入口（v0.1.94）：线程内执行切换，流程自带任务确认框与服务停启（helper
-/// 缺失时先按官方源码构建，要几分钟，期间服务照常运行）。结果走应用通知：失败时服务多半
-/// 已重启成功，不能用 status::fail 把加载页标成「服务异常」。
-fn run_cua_provider(app: &tauri::AppHandle, spec: &'static str, failure_title: &'static str) {
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        match crate::cua_provider::apply(&handle, spec, true) {
-            Ok(msg) => crate::notifications::present(&handle, "电脑操作", &msg),
-            Err(e) => crate::notifications::present(&handle, failure_title, &e),
-        }
-        // 菜单条目随切换结果变化
-        crate::tray::rebuild(&handle);
-    });
-}
-
 /// 本地模式 spec。
 /// 重组（2026-09-10）：更新类入口收拢进「服务」；日志/数据目录/诊断收拢进
 /// 「日志与诊断」子菜单；数字分身向导 + 双通道安装收拢进「数字分身」子菜单
@@ -499,7 +484,9 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
     use crate::i18n::t;
     let opendir_label = if ctx.portable { t("menu.usb_opendir").into() } else { t("menu.opendir").into() };
 
-    // 服务：重启 + 全部更新入口（应用本体 / DSH 运行时）收拢于此
+    // 服务：重启 + 全部更新入口（应用本体 / DSH 运行时）收拢于此。
+    // 历史上的「电脑操作」切换菜单组（v0.1.94–v0.1.101）已删除：rc.2 起组合包被上游移除，
+    // 壳把组合包条目接管进 profile 托管块（cua_provider.rs），官方流程不再需要壳参与。
     let mut service_items: Vec<MenuEntry> = vec![
         MenuEntry::Item { id: "restart", label: t("menu.restart_local").into() },
         MenuEntry::Item { id: "upgrade", label: t("menu.upgrade").into() },
@@ -507,38 +494,8 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
     // Windows 电脑操作（v0.1.94）：两条官方路线都从托盘在应用进程里执行（见 cua_provider.rs）：
     // ① 启用官方 Windows 后端——0.2.3-alpha.4 起 npm 包自带官方 helper，不构建任何东西；包
     // 不带时按官方包说明的源码路线在本机构建 helper，经官方 helperPath 接入；② 切到同版本的
-    // 官方 Cua Driver 提供方。只在有 profile 启用电脑操作组合包时出现；条目随当前模式变化：
-    // 未托管时两条都给，已走一条时只给另一条，官方 Windows 后端模式下托管块落后时多一条修复
-    // 入口。应用需以管理员身份运行——实机上未提权时应用内写文件会被拒（2026-12-02）。
-    if crate::cua_provider::any_profile_targeted() {
-        use crate::cua_provider::OverlayMode;
-        let bundled = crate::cua_provider::bundled_helper_exe().is_some();
-        let windows = || {
-            MenuEntry::Item {
-                id: "cua-provider:cua-windows",
-                label: t(if bundled { "menu.cua_provider_windows_bundled" } else { "menu.cua_provider_windows" }).into(),
-            }
-        };
-        let driver = || MenuEntry::Item { id: "cua-provider:cua-driver-native", label: t("menu.cua_provider_switch").into() };
-        match crate::cua_provider::current_mode() {
-            None | Some(OverlayMode::Default) => {
-                service_items.push(windows());
-                service_items.push(driver());
-            }
-            Some(OverlayMode::Driver) => service_items.push(windows()),
-            Some(OverlayMode::Helper) => {
-                if crate::cua_provider::helper_out_of_date() {
-                    service_items.push(MenuEntry::Item {
-                        id: "cua-provider:rebuild",
-                        label: t(if bundled { "menu.cua_provider_use_bundled" } else { "menu.cua_provider_rebuild" }).into(),
-                    });
-                }
-                service_items.push(driver());
-            }
-            // 覆盖层里是手写的条目（没有壳的托管标记）：该 profile 由用户自己管，壳不插手
-            Some(OverlayMode::Unmanaged) => {}
-        }
-    }
+    // 历史上的「电脑操作」切换菜单组（v0.1.94–v0.1.101）已删除：rc.2 起组合包被上游移除，
+    // 壳把组合包条目接管进 profile 托管块（cua_provider.rs），官方流程不再需要壳参与。
     if !ctx.portable {
         // 应用本体更新（tauri-plugin-updater）面向安装版
         service_items.push(MenuEntry::Item {
@@ -934,9 +891,6 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 let handle = app.clone();
                 std::thread::spawn(move || crate::install::upgrade_runtime(&handle));
             }
-            "cua-provider:cua-windows" => run_cua_provider(app, "cua-windows", "电脑操作：启用未完成"),
-            "cua-provider:rebuild" => run_cua_provider(app, "cua-windows", "电脑操作：helper 修复未完成"),
-            "cua-provider:cua-driver-native" => run_cua_provider(app, "cua-driver-native", "电脑操作：切换未完成"),
             "wizard" => {
                 crate::persona::reopen(app);
             }

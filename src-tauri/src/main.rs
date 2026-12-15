@@ -98,22 +98,6 @@ fn upgrade_dsh_flag() -> bool {
     std::env::args().any(|a| a == "--upgrade-dsh")
 }
 
-/// 解析 `--cua-provider <cua-driver-native|cua-windows|upstream-default>`（脚本用：切换
-/// Windows 电脑操作提供方后退出，不启动服务；取值含义见 cua_provider.rs）。无实例在跑时
-/// 才走冷启动分支；应用运行中的二次启动由单实例转发进 handle_cli_action。
-fn cua_provider_arg() -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    let idx = args.iter().position(|a| a == "--cua-provider")?;
-    let value = args.get(idx + 1)?;
-    (!value.starts_with("--")).then(|| value.clone())
-}
-
-/// 命令行冷启动模式（--cua-provider）的进程退出码。Tauri 的 `handle.exit(code)` 只触发
-/// 退出流程，进程本身仍以 0 结束；要让脚本拿到失败码，须在退出收尾后自行
-/// `std::process::exit`（Tauri 文档的做法）。0 = 走普通退出。
-/// 2026-12-01 实机：首版漏了这一步，官方安装失败后调用方看到的仍是退出码 0。
-static CLI_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-
 #[tauri::command]
 fn get_status(window: tauri::WebviewWindow, state: tauri::State<AppState>) -> StartupStatus {
     if !caller_is_local(&window) {
@@ -680,22 +664,6 @@ fn clear_notifications(window: tauri::WebviewWindow) {
 /// 返回 true 表示 argv 命中了动作参数（调用方据此跳过默认的「聚焦窗口」逻辑——动作本身
 /// 已含正确的窗口行为）。
 fn handle_cli_action(app: &tauri::AppHandle, argv: &[String]) -> bool {
-    // 带值参数单独取出（下面的循环按单参数匹配）：应用运行中的切换要先停服务再改 profile
-    if let Some(i) = argv.iter().position(|a| a == "--cua-provider") {
-        if let Some(spec) = argv.get(i + 1).filter(|s| !s.starts_with("--")).cloned() {
-            let handle = app.clone();
-            std::thread::spawn(move || {
-                // 结果走应用通知（与托盘入口一致）：失败时服务多半已重启成功，不该把
-                // 加载页标成「服务异常」
-                match cua_provider::apply(&handle, &spec, true) {
-                    Ok(msg) => notifications::present(&handle, "电脑操作", &msg),
-                    Err(e) => notifications::present(&handle, "电脑操作：切换未完成", &e),
-                }
-                tray::rebuild(&handle);
-            });
-            return true;
-        }
-    }
     let mut handled = false;
     for a in argv {
         let matched = match a.as_str() {
@@ -861,29 +829,6 @@ fn main() {
                     let _ = about::warm_about_window(&h);
                 });
             }
-            // 脚本用：--cua-provider <…> 切换 Windows 电脑操作提供方后直接退出（不启动服务）。
-            // 必须排在下面的冷启动动作转发之前：否则启动序列会在切换途中拉起服务，
-            // 官方安装命令就得在运行中的服务底下改 profile 依赖。
-            if let Some(spec) = cua_provider_arg() {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    supervisor::cleanup_stale_orphan();
-                    let code = match cua_provider::apply(&handle, &spec, false) {
-                        Ok(msg) => {
-                            println!("[cua-provider] {msg}");
-                            0
-                        }
-                        Err(e) => {
-                            eprintln!("[cua-provider] 失败：{e}");
-                            1
-                        }
-                    };
-                    // 先记下再请求退出：退出收尾（RunEvent::Exit）据此设置进程退出码
-                    CLI_EXIT_CODE.store(code, std::sync::atomic::Ordering::SeqCst);
-                    handle.exit(code);
-                });
-                return Ok(());
-            }
             // 冷启动动作参数（JumpList 任务在无实例时点击 = 冷启动带参）：延后到线程执行，
             // 让 setup 先完成、加载页先起来
             let cold_args: Vec<String> = std::env::args().skip(1).collect();
@@ -983,16 +928,8 @@ fn main() {
                 }
                 // 反代收尾：本地回环监听关闭（尽力而为——进程退出本身也会终结它）
                 supervisor::stop_proxy(app);
-                // 官方 Windows 后端的共享桌面服务（壳托管时）：进程在 kill-on-close 作业里，
-                // 壳退出内核会连带收走；这里显式收掉并回收，不留到内核兜底
-                cua_shared_service::stop_all();
                 // 青鸟：有界 flush 队列（默认走完 2 次尝试 + 落盘兜底）
                 qingniao_bridge::close();
-                // 命令行冷启动模式：把真实退出码交给调用方（收尾已全部做完）
-                let code = CLI_EXIT_CODE.load(std::sync::atomic::Ordering::SeqCst);
-                if code != 0 {
-                    std::process::exit(code);
-                }
             }
         });
 }

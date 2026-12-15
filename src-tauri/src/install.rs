@@ -1507,7 +1507,6 @@ fn install_runtime_inner(app: &tauri::AppHandle) -> Result<(), String> {
     // 对齐到当前写法 / 重指向 helper；用户在插件页改过的开关原样保留，有改动才通知）；
     // 运行时完好的常规启动在 supervisor::resolve_launch 里调同一个函数
     crate::cua_provider::refresh_and_notify(app);
-    check_cua_native_binary(app);
     Ok(())
 }
 
@@ -1622,78 +1621,6 @@ fn restore_cua_native() {
     }
 }
 
-/// Windows 电脑操作后端自检（非阻断）：`@deepseek-ai/dsh-cua-windows` 的后端
-/// `native/bin/win-x64/dsh-cua-windows.exe` 在 0.2.3-alpha.3 及更早的 npm 包里没有（上游当时
-/// 也从未公开发布过它，2026-12-01 逐项查实，证据见 cua_provider.rs 模块注释）；0.2.3-alpha.4
-/// 起随 npm 包自带，本检查直接通过。缺失且没有经 `helperPath` 接入时，cua:windows 服务
-/// spawn 即 ENOENT，UI 报「Service cuaAccess is unavailable」。实验性功能，缺失不阻断启动。
-///
-/// 缺失时的指引只有两条官方路线（见 cua_provider.rs）：① 官方包 README 的源码路线——克隆
-/// 同版本官方仓库、用与官方脚本一致的 `dotnet publish` 在本机构建 helper，经官方 `helperPath`
-/// 配置接入（托盘「电脑操作：启用官方 Windows 后端…」/ `--cua-provider cua-windows`）；
-/// ② 换成同版本的官方 Cua Driver 提供方（`--cua-provider cua-driver-native`）。
-/// v0.1.94 更正过此前的指引（「装 .NET SDK、克隆上游、dotnet publish」并声称壳会缓存/回填
-/// 自建产物——回填只保留单个 exe，后端是多文件目录，回填后起不来）。
-/// 已托管的机器（helper 缺失时由 refresh_and_notify 单独提醒）、没启用电脑操作组合包的
-/// 机器都不再弹通知（后者只在日志留一行）。
-fn check_cua_native_binary(app: &tauri::AppHandle) {
-    if !cfg!(windows) {
-        return;
-    }
-    let Some(dsh_dir) = runtime::dsh_package_dir() else {
-        return;
-    };
-    let nested = dsh_dir.join("node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe");
-    let hoisted = dsh_dir
-        .parent()
-        .map(|scope| scope.join("dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe"))
-        .unwrap_or_default();
-    if nested.is_file() || hoisted.is_file() {
-        return;
-    }
-    let managed = crate::cua_provider::any_profile_managed();
-    let in_use = crate::cua_provider::any_profile_targeted();
-    if let Some(mut log) = runtime::open_log_append() {
-        use std::io::Write;
-        let _ = writeln!(
-            log,
-            "[cua] dsh-cua-windows 原生后端缺失（当前运行时的 npm 包不含 native/bin；0.2.3-alpha.4 起上游随包自带）：\n  已查路径：{}\n  已查路径：{}\n  影响：Windows 电脑操作的后端 spawn 即 ENOENT（UI 报 Service cuaAccess is unavailable）。\n  处置：{}",
-            nested.display(),
-            hoisted.display(),
-            if managed {
-                "电脑操作已由壳托管（官方 Windows 后端 + helperPath，或官方 Cua Driver 提供方），npm 包里的这个 exe 用不到"
-            } else {
-                "两条官方路线：托盘菜单「电脑操作：启用官方 Windows 后端…」（官方源码 + 官方脚本在本机构建 helper，经 helperPath 接入），或「电脑操作：切换到官方 Cua Driver 提供方…」；命令行分别为 dsh-desktop.exe --cua-provider cua-windows / cua-driver-native"
-            }
-        );
-    }
-    if managed || !in_use {
-        return;
-    }
-    let guidance = "Windows 电脑操作暂不可用：当前运行时的 npm 包没有自带 cua-windows 的原生后端\
-                    （0.2.3-alpha.4 起才有），非本机问题。\
-                    两条官方路线：① 点托盘菜单「电脑操作：启用官方 Windows 后端…」——按官方包说明的源码路线，\
-                    克隆同版本官方仓库、用与官方脚本一致的 dotnet publish 在本机构建 helper（需要 .NET 10 SDK 与 \
-                    git，首次约几分钟），经官方 helperPath 配置接入，插件页的系统权限面板随之可用；② 「电脑操作：\
-                    切换到官方 Cua Driver 提供方…」换成同版本的官方 Cua Driver 提供方（实验性，无需编译）。\
-                    详见运行时日志";
-    crate::notifications::present(app, "电脑操作", guidance);
-}
-
-/// 救援：禁用第三方插件（零依赖自愈，对照官方 desktop 的 fatal-recovery「禁用全部插件」）。
-///
-/// ⚠ 2026-11-24 修正（v0.1.87 的实现无效）：dsh 决定**加载哪些插件**靠 profile
-/// 清单里的 `dsh.profile.bundles` 有序列表，`dependencies` 只表示「装了哪些包」。
-/// 旧实现清空 `dependencies` 而 bundles 原样不动，重启后第三方插件照样全部加载。
-///
-/// 现在与官方一致，复用上游现成实现：
-/// 1. 调用方必须先停服务（本函数只做文件操作，不碰进程）；
-/// 2. 每个 profile 调 `dsh-app-boot` 的 `sanitizeProfile()`——把 `cordis.patch.yml`
-///    改名备份为 `.bak-<时间戳>`，再把 bundles 重写为**官方纯净 web 列表**；已安装
-///    的包与清单其它字段一律保留（上游注释原文："Installed packages and other
-///    manifest fields are preserved"）；
-/// 3. 恢复 = 把 `.bak-*` 改名回 `cordis.patch.yml`，并从备份清单还原 bundles；
-///    返回值里带上备份路径供提示用户。
 pub fn disable_third_party_plugins(_app: &tauri::AppHandle) -> Result<String, String> {
     let profiles = runtime::app_home().join("profiles");
     let entries = std::fs::read_dir(&profiles).map_err(|e| format!("读 profiles 目录失败: {e}"))?;
@@ -1849,7 +1776,6 @@ pub fn upgrade_dsh(app: &tauri::AppHandle) -> Result<String, String> {
     // 电脑操作已托管的 profile 随运行时对齐（尽力而为，不阻断）：官方 Cua Driver 提供方的插件版本
     // 跟到新版本；官方 Windows 后端——新运行时的包自带 helper（0.2.3-alpha.4 起）时托管块去掉
     // helperPath 改用它，包不带时按新版本重建 helper 并把 helperPath 重指向过去
-    crate::cua_provider::repin_after_upgrade(app, &target);
     let from = installed.unwrap_or_else(|| "无".into());
     Ok(format!("DSH 运行时已升级到 v{target}（原 {from}）"))
 }

@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-desktop"
-version = "0.1.101"
+version = "0.1.102"
 dependencies = [
  "objc2",
  "qingniao",
