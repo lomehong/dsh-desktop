@@ -61,6 +61,16 @@
 //! 托盘只给两条官方路线（未托管时都列；已走一条时只给另一条；helper 不在位时补「重建」）。
 //! `upstream-default` 只留命令行：它通向一个已知不可用的状态，等上游随 npm 包发布后端后
 //! 再考虑放进托盘。
+//!
+//! **2026-12-15（dsh 0.3.0-rc.2）：组合包被上游移除**（`dsh.profile.bundles` 不再能引用它，
+//! 运行时树不带；RETIRED_BUNDLES 清单也不含它，上游不会自动清 profile 里的引用）。rc.2 的
+//! `cua-windows` 插件 inject `computerUse`（注册器服务 `dsh-computer-use`），组合里没有注册器
+//! 它就加载不起来——所以托管块接管组合包当年插入的全部条目（standalone_helper_rows：
+//! 注册器 + cua-windows + ui-cua + frame-forwarding + app-cast + cua-animations，win32 适用集；
+//! `dsh-cua-macos` 是 darwin 门控且树已不带），并把 profile 清单里的失效引用摘除
+//! （prune_profile_bundle）。摘除后该 profile 退出 target_profiles()——托管块自足，不再需要壳
+//! 对齐；cua-windows 包仍由运行时树携带（dsh-cua-mcp 依赖它），版本随运行时走。判定
+//! 「组合包已移除」要两个证据同时在场（bundle patch 不在位 + 注册器包在位，见 bundle_retired）。
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +93,12 @@ const SHARED_UI_PLUGIN: &str = "@deepseek-ai/dsh-cua";
 const SHARED_UI_ENTRY: &str = "ui-cua";
 /// 组合包的 Windows 后端条目（helper 模式给它的 config 加 helperPath，其余 config 原样带上）。
 const WINDOWS_PLUGIN: &str = "@deepseek-ai/dsh-cua-windows";
+/// rc.2 起的电脑操作提供方注册器：组合包删除后，提供方插件（inject `computerUse`）靠它加载。
+const COMPUTER_USE_PLUGIN: &str = "@deepseek-ai/dsh-computer-use";
+/// 组合包被移除后，托管块按 rc.1 组合包 patch 的 win32 适用集接管这些条目（见
+/// standalone_helper_rows）：注册器、ui-cua（提供三个 preference 服务，是 cua-windows /
+/// app-cast / cua-animations 的 inject 依赖）、frame-forwarding、app-cast、cua-animations。
+/// `dsh-cua-macos` 是 darwin 门控且 rc.2 树已不带，不接管。
 /// 上游源码仓库与 helper 所在包：helper 只从这里、按与运行时同版本的 tag 取源。
 const UPSTREAM_REPO: &str = "https://github.com/deepseek-ai/deepseek-harness.git";
 const UPSTREAM_PACKAGE: &str = "packages/experimental/cua-windows";
@@ -226,6 +242,18 @@ fn installed_bundle_patch() -> Option<String> {
             .join("cordis.patch.yml"),
     )
     .ok()
+}
+
+/// 运行时是否已处于「组合包被上游移除」的世界（dsh 0.3.0-rc.2 起）：组合包 patch 不在位、
+/// 而新的注册器包在位。两个证据都要——单测的隔离运行时通常两个都没有，不能算「已移除」；
+/// 运行时未就绪（读不到 dsh 包目录）也不算。
+fn bundle_retired() -> bool {
+    let Some(dir) = runtime::dsh_package_dir() else {
+        return false;
+    };
+    // CUA_BUNDLE / COMPUTER_USE_PLUGIN 自带 `@deepseek-ai/` 前缀，直接拼在包的 node_modules 下
+    let modules = dir.join("node_modules");
+    !modules.join(CUA_BUNDLE).is_dir() && modules.join(COMPUTER_USE_PLUGIN).is_dir()
 }
 
 /// 已安装组合包里挂载共享权限界面的条目 id：在其 patch 里按包名找同一个条目的 `id:`
@@ -414,6 +442,101 @@ fn helper_spec(helper: Option<PathBuf>, existing: Option<&str>) -> Result<Helper
 
 const MISSING_ENTRY_CONFIG: &str = "读不到已安装 cua 组合包里 dsh-cua-windows 的条目配置，拿不准它的 id 与 config；为了不丢掉组合包的配置没有改动";
 
+/// 在 patch 文本里按包名找一个条目，返回**整条目的文本**（含 `- id:` 行与全部子键），
+/// 缩进归一成托管块顶层条目的写法（首行 `- `，子键 2 格）。与 entry_config_lines 同一套
+/// 扫描规则（每个 `- ` 行都当候选条目，包名相符的取缩进最浅的）。找不到是 None。
+fn entry_text(text: &str, plugin: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let indent_of = |l: &str| l.len() - l.trim_start().len();
+    let mut found: Option<(usize, Vec<String>)> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim_start();
+        if !(t == "-" || t.starts_with("- ")) {
+            i += 1;
+            continue;
+        }
+        let depth = indent_of(lines[i]);
+        let mut end = i + 1;
+        while end < lines.len() && (lines[end].trim().is_empty() || indent_of(lines[end]) > depth) {
+            end += 1;
+        }
+        // 条目的直接键：首行 `- ` 之后的部分 + 缩进恰好 depth+2 的行。命名判定只看直接键
+        // ——像 `- insert:` 这种外层行，其深层子行里可能有 name 相符的条目，整段拿来归一
+        // 会把嵌套原样搬进块。
+        let mut keys: Vec<&str> = Vec::new();
+        let first = t.strip_prefix("- ").unwrap_or(t).trim_start();
+        if !first.is_empty() {
+            keys.push(first);
+        }
+        for l in lines[i + 1..end].iter() {
+            if !l.trim().is_empty() && indent_of(l) == depth + 2 {
+                keys.push(l.trim_start());
+            }
+        }
+        let named = keys
+            .iter()
+            .any(|c| c.split_once(':').is_some_and(|(k, v)| k.trim() == "name" && unquote(v.trim()) == plugin));
+        if named && found.as_ref().is_none_or(|(d, _)| depth < *d) {
+            let rows: Vec<String> = lines[i..end]
+                .iter()
+                .enumerate()
+                .map(|(n, l)| {
+                    if n == 0 {
+                        l.trim_start().to_string()
+                    } else if l.trim().is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", " ".repeat(indent_of(l).saturating_sub(depth)), l.trim_start())
+                    }
+                })
+                .collect();
+            found = Some((depth, rows));
+        }
+        i += 1;
+    }
+    let (_, rows) = found?;
+    Some(rows.join("\n"))
+}
+
+/// 组合包被移除后（dsh 0.3.0-rc.2 起）托管块的正文：组合包在 rc.1 及更早经 bundle patch
+/// 往 profile 插入的条目改由托管块直接携带——rc.2 的 cua-windows 插件 inject
+/// `computerUse`，注册器（dsh-computer-use）不在组合里它就加载不起来。
+/// `cua-windows` 条目从现有块原样搬（id / inject / 用户改过的 disabled / config 全保留），
+/// 没有现有块时按组合包当年的写法兜底；其余条目按组合包 rc.1 的 patch 原样（win32 适用集）。
+fn standalone_helper_rows(existing: Option<&str>, nl: &str) -> String {
+    let mut cua_windows = existing
+        .and_then(|body| entry_text(body, WINDOWS_PLUGIN))
+        .unwrap_or_else(|| {
+            format!(
+                "- id: cua-windows{nl}  name: '{WINDOWS_PLUGIN}'{nl}  inject: [cuaInputPreference]{nl}  config:{nl}    agentPreset: ptc{nl}"
+            )
+        });
+    // bundle 在时 cua-windows 的 `inject` 由组合包那条提供；接管后块就是唯一来源，没有就补上
+    // （cuaInputPreference 由 ui-cua 提供，下面一并携带）。
+    if !cua_windows.lines().any(|l| l.trim_start().starts_with("inject:")) {
+        let mut lines: Vec<String> = cua_windows.split(nl).map(String::from).collect();
+        let at = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("name:"))
+            .map(|i| i + 1)
+            .unwrap_or(lines.len());
+        lines.insert(at.min(lines.len()), "  inject: [cuaInputPreference]".to_string());
+        cua_windows = lines.join(nl);
+    }
+    if !cua_windows.ends_with(nl) {
+        cua_windows.push_str(nl);
+    }
+    format!(
+        "- id: cua-provider-registry{nl}  name: '{COMPUTER_USE_PLUGIN}'{nl}\
+         {cua_windows}\
+         - id: ui-cua{nl}  name: '{SHARED_UI_PLUGIN}'{nl}\
+         - id: frame-forwarding{nl}  name: '@deepseek-ai/dsh-frame-forwarding'{nl}\
+         - id: app-cast{nl}  name: '@deepseek-ai/dsh-app-cast'{nl}  inject: [cuaPreviewPreference]{nl}\
+         - id: cua-animations{nl}  name: '@deepseek-ai/dsh-cua-animations'{nl}  inject: [cuaAnimationPreference]{nl}"
+    )
+}
+
 /// profile 现有官方 Windows 后端托管块的正文；不是这个模式是 None。
 fn existing_helper_body(name: &str) -> Option<String> {
     let text = std::fs::read_to_string(profiles_root().join(name).join("cordis.patch.yml")).ok()?;
@@ -559,12 +682,17 @@ pub(crate) fn upsert_block(text: &str, shared_ui_id: &str) -> String {
 /// Driver 块换过来时不带：那边 cua-windows 的 `disabled: true` 是那种模式的标准写法，
 /// 带进 helper 块等于把要启用的后端关掉。`spec` 见 helper_spec。
 fn upsert_helper_block(text: &str, spec: &HelperSpec) -> String {
-    let canonical = helper_block(newline_of(text), spec);
-    match block_body(text) {
-        Some(existing) if managed_kind(existing) == ManagedKind::Helper => {
-            upsert_with(text, &carry_user_toggles(existing, &canonical))
-        }
-        _ => upsert_with(text, &canonical),
+    let existing = block_body(text).filter(|body| managed_kind(body) == ManagedKind::Helper);
+    // 组合包被上游移除的世界（rc.2 起）：块里必须携带组合包当年的全部条目（注册器最要紧
+    // ——cua-windows inject `computerUse`，没有注册器加载不起来），不再只是 cua-windows 一条。
+    let canonical = if bundle_retired() {
+        standalone_helper_rows(existing.as_deref(), newline_of(text))
+    } else {
+        helper_block(newline_of(text), spec)
+    };
+    match existing {
+        Some(body) => upsert_with(text, &carry_user_toggles(&body, &canonical)),
+        None => upsert_with(text, &canonical),
     }
 }
 
@@ -626,6 +754,35 @@ fn profile_dep_has(dir: &Path, pkg: &str) -> bool {
         .ok()
         .and_then(|v| v.get("dependencies")?.get(pkg).cloned())
         .is_some()
+}
+
+/// 从 profile 清单的 `dsh.profile.bundles` 里摘除指定的组合包引用（rc.2 起上游不再携带
+/// cua 组合包；引用留着的话，每次启动都报 `skipping profile bundle`）。其余字段与排版
+/// 无关的键原样保留（JSON 重排无注释可丢）。返回是否写盘。
+fn prune_profile_bundle(name: &str, bundle: &str) -> Result<bool, String> {
+    let path = profiles_root().join(name).join("package.json");
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("读取失败（{}）：{e}", path.display()))?;
+    let mut manifest: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("解析失败（{}）：{e}", path.display()))?;
+    let Some(bundles) = manifest
+        .get_mut("dsh")
+        .and_then(|d| d.get_mut("profile"))
+        .and_then(|p| p.get_mut("bundles"))
+        .and_then(|b| b.as_array_mut())
+    else {
+        return Ok(false);
+    };
+    let before = bundles.len();
+    bundles.retain(|b| b.as_str() != Some(bundle));
+    if bundles.len() == before {
+        return Ok(false);
+    }
+    let mut next = serde_json::to_string_pretty(&manifest).map_err(|e| format!("序列化失败：{e}"))?;
+    next.push('\n');
+    runtime::write_atomic(&path, next.as_bytes())
+        .map(|_| true)
+        .map_err(|e| format!("写入失败（{}）：{e}", path.display()))
 }
 
 fn target_profiles() -> Vec<String> {
@@ -1665,13 +1822,19 @@ pub fn refresh_managed_blocks() -> Vec<String> {
             }
             OverlayMode::Helper => {
                 let Some(body) = block_body(&text) else { continue };
+                let retired = bundle_retired();
                 // 运行时的包自带官方 helper：块里不该留 helperPath（旧 helper 与新插件不是同一个
-                // 版本）。条目配置照常按已安装组合包对齐。
-                if bundled.is_some() {
+                // 版本）。条目配置照常按已安装组合包对齐。组合包被上游移除的世界（rc.2 起）走
+                // 同一条路——upsert_helper_block 此时会写「全条目」的托管块（见 standalone_
+                // helper_rows），最后把 profile 清单里失效的组合包引用摘掉。
+                if bundled.is_some() || retired {
                     let stale = block_helper_path(body).is_some();
                     match repoint_helper_block(&name, None) {
                         Ok(true) => {
-                            let what = if stale {
+                            let what = if retired {
+                                log(&format!("{name}：启动自检，托管块已按 rc.2 起的组合包移除写法接管原组合包条目"));
+                                "托管块已按组合包移除后的写法接管原组合包条目（注册器、ui-cua 等一并携带）"
+                            } else if stale {
                                 log(&format!("{name}：启动自检，托管块已改用官方包自带的 helper（不再写 helperPath）"));
                                 switched_to_bundled = true;
                                 "托管块已改用官方包自带的 helper（不再写 helperPath）"
@@ -1686,6 +1849,12 @@ pub fn refresh_managed_blocks() -> Vec<String> {
                             log(&format!("{name}：[warn] 启动自检：对齐托管块未完成：{e}"));
                             notes.push(format!("{name}：官方 Windows 后端的托管块未对齐（电脑操作配置未改动）：{e}"));
                         }
+                    }
+                    if retired && profile_has_cua_bundle(&profiles_root().join(&name)) {
+                        notes.push(format!(
+                            "{name}：电脑操作组合包已被上游移除（rc.2 起不再随运行时携带），原组合包的条目已改由托管块携带\
+                             （清单里的失效引用随后统一摘除）"
+                        ));
                     }
                     continue;
                 }
@@ -1723,6 +1892,32 @@ pub fn refresh_managed_blocks() -> Vec<String> {
                         log(&format!("{name}：[warn] 启动自检：对齐 helper 托管块未完成：{e}"));
                         notes.push(format!("{name}：官方 Windows 后端的托管块未对齐（电脑操作配置未改动）：{e}"));
                     }
+                }
+            }
+        }
+    }
+    // 组合包被上游移除的世界（rc.2 起）：选过它的 profile 的失效引用统一摘除——上游的
+    // RETIRED_BUNDLES 不含这个包，不摘的话每次启动都报 `skipping profile bundle`。
+    // 托管块的接管在上面各分支里做；这里只管清单，托管与非托管的 profile 都摘。
+    if bundle_retired() {
+        for name in target_profiles() {
+            if !profile_has_cua_bundle(&profiles_root().join(&name)) {
+                continue;
+            }
+            match prune_profile_bundle(&name, CUA_BUNDLE) {
+                Ok(true) => {
+                    log(&format!(
+                        "{name}：上游已移除电脑操作组合包，失效的 bundle 引用已从 profile 清单摘除"
+                    ));
+                    notes.push(format!(
+                        "{name}：电脑操作组合包已被上游移除（rc.2 起不再随运行时携带），profile 清单里失效的 \
+                         bundle 引用已摘除"
+                    ));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    log(&format!("{name}：[warn] 摘除失效的电脑操作组合包引用未完成：{e}"));
+                    notes.push(format!("{name}：电脑操作组合包的失效引用未摘除（不影响其余功能）：{e}"));
                 }
             }
         }
@@ -2416,6 +2611,61 @@ mod tests {
         std::fs::write(path, "fake").unwrap();
     }
 
+    /// `standalone_helper_rows` 的形状：注册器排最前（rc.2 的 cua-windows inject
+    /// `computerUse`，没有它加载不起来）；cua-windows 条目原样搬（inject、用户开关、config），
+    /// 没有时补 inject；ui-cua（提供三个 preference 服务）与 app-cast / cua-animations 一并
+    /// 携带；`dsh-cua-macos` 是 darwin 门控且 rc.2 树已不带，不接管。
+    #[cfg(windows)]
+    #[test]
+    fn standalone_rows_carry_the_retired_bundle_entries() {
+        let existing = "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  inject: [cuaInputPreference]\n  disabled: true\n  config:\n    agentPreset: ptc\n";
+        let rows = standalone_helper_rows(Some(existing), "\n");
+        assert!(
+            rows.starts_with("- id: cua-provider-registry\n  name: '@deepseek-ai/dsh-computer-use'\n"),
+            "注册器排最前：{rows}"
+        );
+        assert!(
+            rows.contains(existing),
+            "cua-windows 条目原样搬（inject、用户开关、config）：{rows}"
+        );
+        for (id, name) in [
+            ("ui-cua", "@deepseek-ai/dsh-cua"),
+            ("frame-forwarding", "@deepseek-ai/dsh-frame-forwarding"),
+            ("app-cast", "@deepseek-ai/dsh-app-cast"),
+            ("cua-animations", "@deepseek-ai/dsh-cua-animations"),
+        ] {
+            assert!(rows.contains(&format!("- id: {id}\n  name: '{name}'")), "{id}: {rows}");
+        }
+        assert!(rows.contains("inject: [cuaPreviewPreference]"), "{rows}");
+        assert!(rows.contains("inject: [cuaAnimationPreference]"), "{rows}");
+        assert!(!rows.contains("cua-macos"), "darwin 门控且树里已不带：{rows}");
+
+        // 旧写法的块（无 inject——bundle 在时它由组合包提供）：接管时补上
+        let legacy = "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  disabled: true\n  config:\n    agentPreset: ptc\n";
+        let rows = standalone_helper_rows(Some(legacy), "\n");
+        assert!(
+            rows.contains(
+                "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  inject: [cuaInputPreference]\n  disabled: true\n"
+            ),
+            "缺 inject 时补在 name 之后：{rows}"
+        );
+
+        // 没有现有块：按组合包当年的写法兜底（inject 必须自带）
+        let fallback = standalone_helper_rows(None, "\n");
+        assert!(
+            fallback.contains("- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  inject: [cuaInputPreference]\n"),
+            "{fallback}"
+        );
+
+        // 嵌套条目（组合包 patch 的 `- insert:` 形态）也能归一提取
+        let nested = "- insert:\n    - id: cua-windows\n      name: '@deepseek-ai/dsh-cua-windows'\n      inject: [cuaInputPreference]\n      config:\n        agentPreset: ptc\n";
+        let rows = standalone_helper_rows(Some(nested), "\n");
+        assert!(
+            rows.contains("- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  inject: [cuaInputPreference]\n  config:\n    agentPreset: ptc\n"),
+            "嵌套归一成顶层写法：{rows}"
+        );
+    }
+
     /// 启动自检在隔离的运行时根里走真实路径。Cua Driver 块：首版块原位补上「停用共享权限
     /// 界面」，用户内容与其余 profile 逐字节不动；重复执行幂等；拿不准条目 id 时不动现有块；
     /// 上游改名后跟着改；**用户在插件页改过的开关原样保留并告知**（2026-12-02 教训）。
@@ -2594,6 +2844,64 @@ mod tests {
         write_bundle(BUNDLE_PATCH);
         // ①～⑧ 之后未托管的 profile 始终没被写过
         assert_eq!(profile_patch("fresh"), USER_PATCH);
+    }
+
+    /// 组合包被上游移除（dsh 0.3.0-rc.2 起）后的启动自检：托管块按新写法接管原组合包条目
+    /// （注册器最要紧——rc.2 的 cua-windows inject `computerUse`，没有它加载不起来；inject、
+    /// 用户开关与条目配置保留），选过组合包的 profile（托管与否）清单里的失效引用统一摘除；
+    /// 幂等；没选组合包的 profile 不动。
+    #[cfg(windows)]
+    #[test]
+    fn migrate_bundle() {
+        const NAME: &str = "cua_provider::tests::migrate_bundle";
+        let Some(_) = isolated_cua_setup(NAME) else {
+            return;
+        };
+        // rc.2 世界：组合包不在位、注册器包在位；包自带的 helper 照旧在位
+        let modules = runtime::dsh_package_dir().unwrap().join("node_modules");
+        let bundle_dir = modules.join(CUA_BUNDLE).canonicalize().unwrap();
+        std::fs::remove_dir_all(&bundle_dir).unwrap();
+        std::fs::create_dir_all(modules.join(COMPUTER_USE_PLUGIN)).unwrap();
+        make_bundled_helper();
+        assert!(bundle_retired(), "前提：判定为组合包已移除");
+        // 用户的托管块：v0.1.99 时代的写法（cua-windows 无 inject——bundle 在时它由组合包提供），
+        // 用户在插件页把 cua-windows 关掉了
+        let old_body = format!(
+            "- id: cua-windows\n  name: '{WINDOWS_PLUGIN}'\n  disabled: true\n  config:\n    agentPreset: ptc\n"
+        );
+        write_profile("web", &upsert_with(USER_PATCH, &old_body));
+        assert_eq!(profile_mode("web"), OverlayMode::Helper);
+
+        let notes = refresh_managed_blocks();
+        let text = profile_patch("web");
+        let body = block_body(&text).unwrap();
+        assert!(
+            body.starts_with("- id: cua-provider-registry\n  name: '@deepseek-ai/dsh-computer-use'\n"),
+            "注册器排最前（cua-windows inject `computerUse`）：{body}"
+        );
+        assert!(
+            body.contains(
+                "- id: cua-windows\n  name: '@deepseek-ai/dsh-cua-windows'\n  inject: [cuaInputPreference]\n  disabled: true\n  config:\n    agentPreset: ptc\n"
+            ),
+            "cua-windows 原样接管且补上 inject（bundle 不在了没人提供），用户开关与配置保留：{body}"
+        );
+        assert!(body.contains("- id: ui-cua\n  name: '@deepseek-ai/dsh-cua'"), "ui-cua 一并携带（三个 preference 服务由它提供）：{body}");
+        assert!(body.contains("- id: frame-forwarding"), "{body}");
+        assert!(body.contains("- id: app-cast"), "{body}");
+        assert!(body.contains("- id: cua-animations"), "{body}");
+        assert_eq!(overlay_mode(&text), OverlayMode::Helper);
+        assert_eq!(remove_block(&text), USER_PATCH, "用户内容逐字节不动");
+        // 选过组合包的 profile（托管与否）清单里的失效引用都摘了
+        for name in ["web", "fresh"] {
+            let manifest = std::fs::read_to_string(profiles_root().join(name).join("package.json")).unwrap();
+            assert!(!manifest.contains("dsh-cua-bundle"), "{name}: {manifest}");
+        }
+        assert!(notes.iter().any(|n| n.contains("组合包已被上游移除")), "{notes:?}");
+        // 摘除后 web 退出托管清单（块已自足，不需要壳再对齐）；再跑一轮无提示
+        assert!(refresh_managed_blocks().is_empty(), "已迁移：不再有提示");
+        assert_eq!(profile_patch("web"), text, "已迁移：不写盘");
+        // 没选组合包的 profile 不动
+        assert_eq!(profile_patch("plain"), USER_PATCH);
     }
 
     #[cfg(windows)]
