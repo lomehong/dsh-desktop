@@ -485,17 +485,12 @@ fn spec_for_local(ctx: &MenuContext) -> MenuSpec {
     let opendir_label = if ctx.portable { t("menu.usb_opendir").into() } else { t("menu.opendir").into() };
 
     // 服务：重启 + 全部更新入口（应用本体 / DSH 运行时）收拢于此。
-    // 历史上的「电脑操作」切换菜单组（v0.1.94–v0.1.101）已删除：rc.2 起组合包被上游移除，
-    // 壳把组合包条目接管进 profile 托管块（cua_provider.rs），官方流程不再需要壳参与。
+    // 历史上的「电脑操作」切换菜单组（v0.1.94–v0.1.101）已删除：电脑操作的条目由上游 Web 组合
+    // 自带，官方流程不再需要壳参与（cua_provider.rs 只剩启动自检把旧托管块精简为用户设置）。
     let mut service_items: Vec<MenuEntry> = vec![
         MenuEntry::Item { id: "restart", label: t("menu.restart_local").into() },
         MenuEntry::Item { id: "upgrade", label: t("menu.upgrade").into() },
     ];
-    // Windows 电脑操作（v0.1.94）：两条官方路线都从托盘在应用进程里执行（见 cua_provider.rs）：
-    // ① 启用官方 Windows 后端——0.2.3-alpha.4 起 npm 包自带官方 helper，不构建任何东西；包
-    // 不带时按官方包说明的源码路线在本机构建 helper，经官方 helperPath 接入；② 切到同版本的
-    // 历史上的「电脑操作」切换菜单组（v0.1.94–v0.1.101）已删除：rc.2 起组合包被上游移除，
-    // 壳把组合包条目接管进 profile 托管块（cua_provider.rs），官方流程不再需要壳参与。
     if !ctx.portable {
         // 应用本体更新（tauri-plugin-updater）面向安装版
         service_items.push(MenuEntry::Item {
