@@ -19,39 +19,40 @@ use tauri::Manager;
 /// 解析成 alpha.2，缺 watchUserPatches 导出 → SyntaxError 启动即崩）。基线跟进
 /// 最新版 = 主子版本一致。根治需上游 exact 钉版或全局锁文件。
 ///
-/// 当前基线 0.3.0-rc.3（2026-12-16 npm 逐包实测核查，对照 0.3.0-rc.2）：
-/// 发布完整性 90/90 精确钉版子依赖在两个 registry 的隔离安装里全部解析到 rc.3（98 总依赖/95 个
-/// @deepseek-ai/90 钉版，与 rc.2 同构、零增删；npmmirror 与 npmjs 各装出 813 包，包集合一致；
-/// 7 个官方连接器 bundle 也都在 rc.3 发布，升级时的官方插件对齐没有缺口）。5 个 vendor 范围
-/// 依赖各进一个 patch 位（cordis ~4.2.1 / schemastery ~3.20.1 / cordis-plugin-timer ~1.3.1 /
-/// cordis-plugin-loader ~1.2.1 / cordis-plugin-include ~1.2.1）——对照逐文件，这五个包连同
-/// cosmokit 与旧 patch 位只差 package.json，代码逐字节相同（补丁算法、加载器语义不变）。
-/// 集成面八项全存活且与 rc.2 逐行同位（隔离安装逐项 grep）：--no-open（web-app lib:184）/
-/// remote.mux（api-gateway lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/
-/// plugin --profile（dsh bin chunk bin-W6I3O0EG.js:47）/Set-Cookie（host-webserver lib/index.js
-/// 251）/URL 打印 `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url
-/// 兼容）/keep-alive 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver
-/// lib/index.js line 620 唯一命中（pristine；rc.3 自身没有 keepAliveTimeout）——65s 补丁直接
-/// 套用。dsh-app-boot `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表
-/// （lib/index.js:3277）——禁插件救援直接套用。壳依赖的五个包（dsh 主包 lib/、dsh-web-app、
-/// dsh-api-gateway、dsh-client-connection、dsh-app-boot）与 dsh-host-webserver 同 rc.2 零差异；
-/// 全树 377 个换版本的包里 356 个零文件变化，第三方依赖一个没换。
-/// cua-windows：npm 包仍自带 x64 官方 helper（86 文件），rc.2→rc.3 变的是原生 helper 重新构建
-/// （native/bin/win-x64 下 13 个文件）、类型声明与 README；lib/index.js 逐字节未变（加载器标识
-/// cua-windows、inject computerUse/tools/systemPrompt/subprocess/agents 同前）。包仍由
-/// dsh-cua-mcp（运行时依赖）拉进树；`dsh-cua-bundle` 自 rc.2 起不再发布（npm 上最后一个版本是
-/// 0.3.0-rc.1）。
+/// 当前基线 0.3.0-rc.4（2026-12-17 npm 逐包实测核查，对照真机已装的 0.3.0-rc.3）：
+/// 发布完整性 90/90 精确钉版子依赖在两个 registry 的隔离安装里全部解析到 rc.4（98 总依赖/95 个
+/// @deepseek-ai/90 钉版，与 rc.3 同构、零增删；npmmirror 与 npmjs 各装出 813 包，包集合一致；
+/// 7 个官方连接器 bundle 也都在 rc.4 发布，升级时的官方插件对齐没有缺口）。vendor 五包
+/// （cordis 4.2.1 / schemastery 3.20.1 / cordis-plugin-timer 1.3.1 / cordis-plugin-loader 1.2.1 /
+/// cordis-plugin-include 1.2.1）范围未动，与真机已装的版本相同。
+/// 集成面八项全存活且与 rc.3 同位（隔离安装逐项 grep；唯一的行号差是真机树里壳自己打的
+/// keep-alive 补丁把锚点下移两行）：--no-open（web-app lib:184）/remote.mux（api-gateway
+/// lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/plugin --profile（dsh bin
+/// chunk bin-W6I3O0EG.js:47）/Set-Cookie（host-webserver lib/index.js 251）/URL 打印
+/// `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url 兼容）/keep-alive
+/// 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver lib/index.js line 620
+/// 唯一命中（pristine；rc.4 自身没有 keepAliveTimeout）——65s 补丁直接套用。dsh-app-boot
+/// `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表（lib/index.js:3277）——
+/// 禁插件救援直接套用。壳依赖的五个包（dsh 主包 lib/、dsh-web-app、dsh-api-gateway、
+/// dsh-client-connection、dsh-app-boot）与 dsh-host-webserver 的 lib/ 同 rc.3 零差异；全树 391
+/// 个换版本的包里 379 个只改了 package.json 的版本号，第三方换版本的是 13 个 @aws-sdk/* 与
+/// @smithy/core 的 patch 位（仅 @aws-sdk/core 有 package.json 之外的变化）；dsh 主包 docs 没有
+/// 变化，没有新增升级指南。
+/// cua-windows：npm 包仍自带 x64 官方 helper（86 文件），rc.3→rc.4 是原生 helper 重新构建
+/// （native/bin/win-x64 下 13 个文件），lib/index.js 逐字节未变（加载器标识 cua-windows、
+/// inject computerUse/tools/systemPrompt/subprocess/agents 同前）。包仍由 dsh-cua-mcp（运行时
+/// 依赖）拉进树；`dsh-cua-bundle` 自 rc.2 起不再发布（npm 上最后一个版本是 0.3.0-rc.1）。
 /// 电脑操作的组合归上游：Web 组合自带 `dsh-web-app/cua.patch.yml`（ui-cua + cua-runtime 分组，
-/// rc.2 起默认开启；该文件与 `dsh-cua/lib/runtime-group.js` 在 rc.2、rc.3 逐字节相同），壳的
-/// 托管块只留用户自己的设置（见 cua_provider.rs）。
+/// rc.2 起默认开启；该文件与 `dsh-cua/lib/runtime-group.js`、include 与 loader 插件在 rc.3、rc.4
+/// 逐字节相同），壳的托管块只留用户自己的设置（见 cua_provider.rs）。
 /// profile 插件：经插件管理页装的官方插件是精确钉版的，新核心会跳过旧版本——核心版本变化时
 /// 壳用官方命令把钉在旧核心版本上的官方插件对齐到新核心同版本（align_official_plugins）。
 /// Node：dsh 的 engines 是 `^24.22.3 || >=26.13.1`（alpha.4 起如此），壳自带 24.19.0，npm 只
-/// 告警（EBADENGINE）；0.3.0-rc.3 的 CLI 在 24.19.0 上实测能跑（--version / web --help /
+/// 告警（EBADENGINE）；0.3.0-rc.4 的 CLI 在 24.19.0 上实测能跑（--version / web --help /
 /// plugin --help，隔离 home）。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
-pub const DSH_VERSION: &str = "0.3.0-rc.3";
+pub const DSH_VERSION: &str = "0.3.0-rc.4";
 /// 便携 Node 版本（dsh rc.x 的 zstd 要求需要 Node 24）。
 const NODE_VERSION: &str = "24.19.0";
 /// 固定自带包管理器版本，禁止因系统 pnpm 或 latest 跨大版本而改变安装行为。
@@ -149,11 +150,18 @@ const PNPM_VERSION: &str = "10.34.5";
 /// 0.3.0-rc.3 复查（2026-12-16，同线预发布 rc.2→rc.3：两个 registry 各一次隔离安装逐项 grep +
 /// 与 rc.2 逐文件比对）：90/90 钉版子依赖发布完整（98/95/90，与 rc.2 同构、零增删；vendor 五包
 /// 进到新 patch 位但代码逐字节相同）；集成面八项全存活且与 rc.2 逐行同位，壳依赖的五个包与
-/// host-webserver 零差异；keep-alive 锚点 pristine line 620 唯一命中。cua-windows 包仍自带
+/// host-webserver 的 lib/ 零差异；keep-alive 锚点 pristine line 620 唯一命中。cua-windows 包仍自带
 /// helper（86 文件；原生 helper 重新构建，JS 未变）。**更正 v0.1.101 的「接管」**：Web 组合自带
 /// `cua.patch.yml`，壳写进托管块的条目实为按 id 就地覆盖，其中抄来的 inject 抹掉了上游的
 /// `inject: [cuaEnabled]` 门控——启动自检改为把托管块精简为只留用户设置（见 cua_provider.rs）。
 /// DSH_MAX_ADAPTED 维持 (0,3,0)。
+/// 0.3.0-rc.4 复查（2026-12-17，同线预发布 rc.3→rc.4：两个 registry 各一次隔离安装逐项 grep +
+/// 与真机已装的 rc.3 逐文件比对）：90/90 钉版子依赖发布完整（98/95/90，与 rc.3 同构、零增删；
+/// vendor 五包与真机版本相同）；集成面八项全存活且与 rc.3 同位，壳依赖的五个包与
+/// host-webserver 的 lib/ 零差异（391 个换版本的包里 379 个只改 package.json 的版本号，第三方
+/// 只动了 @aws-sdk 一族的 patch 位）；keep-alive 锚点 pristine line 620 唯一命中（host-webserver
+/// 上游未变）。dsh 主包 docs 无变化，没有新增升级指南。cua-windows 包仍自带 helper（86 文件；
+/// 原生 helper 重新构建，JS 未变）。DSH_MAX_ADAPTED 维持 (0,3,0)。
 const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 3, 0);
 
 /// ⚠️ 运行时升级纪律（真实事故两次，教训见 docs/lessons/2026-09-15-runtime-upgrade-whilst-running.md）：
