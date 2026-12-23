@@ -19,40 +19,55 @@ use tauri::Manager;
 /// 解析成 alpha.2，缺 watchUserPatches 导出 → SyntaxError 启动即崩）。基线跟进
 /// 最新版 = 主子版本一致。根治需上游 exact 钉版或全局锁文件。
 ///
-/// 当前基线 0.3.0-rc.4（2026-12-17 npm 逐包实测核查，对照真机已装的 0.3.0-rc.3）：
-/// 发布完整性 90/90 精确钉版子依赖在两个 registry 的隔离安装里全部解析到 rc.4（98 总依赖/95 个
-/// @deepseek-ai/90 钉版，与 rc.3 同构、零增删；npmmirror 与 npmjs 各装出 813 包，包集合一致；
-/// 7 个官方连接器 bundle 也都在 rc.4 发布，升级时的官方插件对齐没有缺口）。vendor 五包
-/// （cordis 4.2.1 / schemastery 3.20.1 / cordis-plugin-timer 1.3.1 / cordis-plugin-loader 1.2.1 /
-/// cordis-plugin-include 1.2.1）范围未动，与真机已装的版本相同。
-/// 集成面八项全存活且与 rc.3 同位（隔离安装逐项 grep；唯一的行号差是真机树里壳自己打的
-/// keep-alive 补丁把锚点下移两行）：--no-open（web-app lib:184）/remote.mux（api-gateway
-/// lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/plugin --profile（dsh bin
-/// chunk bin-W6I3O0EG.js:47）/Set-Cookie（host-webserver lib/index.js 251）/URL 打印
-/// `${entry.label}: ${entry.url}`（web-app lib/index.js:181，壳 parse_web_url 兼容）/keep-alive
-/// 锚点 `this.server.listen(` + `this.config.port` 在 dsh-host-webserver lib/index.js line 620
-/// 唯一命中（pristine；rc.4 自身没有 keepAliveTimeout）——65s 补丁直接套用。dsh-app-boot
-/// `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表（lib/index.js:3277）——
-/// 禁插件救援直接套用。壳依赖的五个包（dsh 主包 lib/、dsh-web-app、dsh-api-gateway、
-/// dsh-client-connection、dsh-app-boot）与 dsh-host-webserver 的 lib/ 同 rc.3 零差异；全树 391
-/// 个换版本的包里 379 个只改了 package.json 的版本号，第三方换版本的是 13 个 @aws-sdk/* 与
-/// @smithy/core 的 patch 位（仅 @aws-sdk/core 有 package.json 之外的变化）；dsh 主包 docs 没有
-/// 变化，没有新增升级指南。
-/// cua-windows：npm 包仍自带 x64 官方 helper（86 文件），rc.3→rc.4 是原生 helper 重新构建
-/// （native/bin/win-x64 下 13 个文件），lib/index.js 逐字节未变（加载器标识 cua-windows、
-/// inject computerUse/tools/systemPrompt/subprocess/agents 同前）。包仍由 dsh-cua-mcp（运行时
-/// 依赖）拉进树；`dsh-cua-bundle` 自 rc.2 起不再发布（npm 上最后一个版本是 0.3.0-rc.1）。
-/// 电脑操作的组合归上游：Web 组合自带 `dsh-web-app/cua.patch.yml`（ui-cua + cua-runtime 分组，
-/// rc.2 起默认开启；该文件与 `dsh-cua/lib/runtime-group.js`、include 与 loader 插件在 rc.3、rc.4
-/// 逐字节相同），壳的托管块只留用户自己的设置（见 cua_provider.rs）。
+//// 当前基线 0.4.0-alpha.1（2026-12-23 npm 逐包实测核查，对照真机已装的 0.3.0-rc.4；跨小版本线
+/// 0.3.0→0.4.0，上游 npm `alpha` 指 alpha.1、`next` 指 0.3.0-rc.5、`latest` 指 0.3.0-rc.4，壳按
+/// 预发布感知择新取 alpha.1）：
+/// 发布完整性 87/87 精确钉版子依赖在两个 registry 的隔离安装里全部解析到 alpha.1（95 总依赖/92 个
+/// @deepseek-ai/87 钉版；npmmirror 与 npmjs 各装出 811 包，包集合一致；7 个官方连接器 bundle 也都
+/// 在 alpha.1 发布，升级时的官方插件对齐没有缺口）。依赖表相对 rc.4：移除 dsh-agent-tool-presentation /
+/// dsh-experimental-ralph-bundle / dsh-tool-workflow / dsh-workflow-ptc，新增 dsh-progress-updates
+/// （依赖层共少 8 个包——另含 dsh-workflow、dsh-tool-ralph、dsh-client-ui-workflow-run、
+/// dsh-tool-exec-host；多 6 个——另含 dsh-auxiliary-model、dsh-client-ui-code-viewer、
+/// dsh-client-ui-worktree、dsh-exec-host-policy、dsh-session-environment）。vendor 五包换到预发布
+/// 范围：cordis ~4.2.2-alpha.3 / schemastery ~3.20.2-alpha.3 / cordis-plugin-timer ~1.3.2-alpha.3 /
+/// cordis-plugin-loader ~1.2.2-alpha.3 / cordis-plugin-include ~1.2.2-alpha.3（cosmokit 1.10.2-alpha.3）
+/// ——include 的代码与 1.2.1 逐字节相同（补丁算法不变），loader 与 cordis 的改动是服务键名规范化
+/// （`normalizeServiceName`，`connection.authentication` → `connection:authentication` 这一类），
+/// 条目级 inject 与插件静态 inject 的合并（`Inject.resolve`）仍在。
+/// 集成面八项全存活，位置有挪动：URL 打印 `${entry.label}: ${entry.url}`（web-app lib/index.js:174，
+/// 原 181；代码未变，只是模块头注释缩短）/remote.mux（api-gateway lib/index.js:142，未变）/
+/// windows-titlebar 与 renderSlot（client-ui 包）/plugin --profile（dsh bin chunk bin-BZbjGkn1.js:37，
+/// 原 bin-W6I3O0EG.js:47；`dsh plugin --profile <名> <pnpm 参数…>` 原样转发）/Set-Cookie
+/// （host-webserver lib/index.js 245，原 251）/keep-alive 锚点 `this.server.listen(` +
+/// `this.config.port` 在 dsh-host-webserver lib/index.js line 614 唯一命中（pristine，原 620；去掉壳的
+/// 补丁后上游只改了模块头注释，自身仍没有 keepAliveTimeout）——65s 补丁直接套用。dsh-app-boot
+/// `sanitizeProfile(binName, profileDir, bundles)` 签名未变且在导出表（lib/index.js:3302，原
+/// 3277）。dsh 主包的 `bin` 入口未变（`dsh: lib/bin.js`），`lib/bin.js` 只改了所指的 chunk 名。
+/// 运行时行为在隔离空 home 里实测（系统 Node 24.19.0 起服务）：GET 访问地址 → 303 + Set-Cookie
+/// （`dsh-auth-…; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict`）；带 cookie GET / → 200；不带
+/// cookie GET / 与升级 remote.mux → 401；带 cookie 升级 /api/remote.mux → 101。`credentials` 条目自
+/// v0.3.0-rc.4 起是启动必需项（激活失败即 `startup failed` 退出）：没有凭据文件时空凭据正常启动并
+/// 打印访问地址；壳不写该文件的内容，只在 POSIX 上把权限收成 600。
+/// cua-windows：npm 包仍自带 x64 官方 helper（86 文件），JS 有变（系统输入请求等）；电脑操作的组合
+/// 归上游——`dsh-web-app/cua.patch.yml` 与 `dsh-cua/lib/runtime-group.js` 同 rc.4 逐字节相同，
+/// `cuaEnabled` 仍由 `ui-cua` 提供；上游自 v0.3.0-rc.4 起默认允许请求系统鼠标键盘（未设置
+/// `blockSystemInput` 时），已设置的值仍有效。壳的托管块只留用户自己的设置（见 cua_provider.rs）。
+/// 上游这一版的破坏性变更（主包 docs/upgrade-guide 新增 v0.3.0-rc.2 … v0.4.0-alpha.1 共 36 份指南）：
+/// workflow / Ralph 工具与 agent-tool-presentation 移除、`tool-exec-host` 改名 `exec-host-policy`、
+/// `session/page` 端点移除、若干插件 API 变更——壳都不涉及；用户自定义 preset 若引用被移除的包，
+/// 按上游指南 workflow-ralph-removal 自行清理（壳不动用户写的条目）。
+/// 发布窗口实测：alpha.1 刚发布时 npmmirror 缺 dsh-native-command（npmjs 已有，镜像按需同步，约
+/// 3 分钟后到位）；镜像的 packument 带 `Cache-Control: max-age=300`——镜像已有该版本后，用同一份
+/// npm 缓存隔 4 分钟重装仍 ETARGET，换新缓存即成功，与「npm 缓存了缺版本的旧元数据」相符。所以
+/// 同一源的短间隔重试多半还是失败，要靠退到官方源装成。
 /// profile 插件：经插件管理页装的官方插件是精确钉版的，新核心会跳过旧版本——核心版本变化时
 /// 壳用官方命令把钉在旧核心版本上的官方插件对齐到新核心同版本（align_official_plugins）。
 /// Node：dsh 的 engines 是 `^24.22.3 || >=26.13.1`（alpha.4 起如此），壳自带 24.19.0，npm 只
-/// 告警（EBADENGINE）；0.3.0-rc.4 的 CLI 在 24.19.0 上实测能跑（--version / web --help /
-/// plugin --help，隔离 home）。
+/// 告警（EBADENGINE）；0.4.0-alpha.1 的 CLI 在 24.19.0 上实测能跑（--version / web --help /
+/// plugin --help / 真启动，隔离 home）。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
-pub const DSH_VERSION: &str = "0.3.0-rc.4";
+pub const DSH_VERSION: &str = "0.4.0-alpha.1";
 /// 便携 Node 版本（dsh rc.x 的 zstd 要求需要 Node 24）。
 const NODE_VERSION: &str = "24.19.0";
 /// 固定自带包管理器版本，禁止因系统 pnpm 或 latest 跨大版本而改变安装行为。
@@ -162,7 +177,15 @@ const PNPM_VERSION: &str = "10.34.5";
 /// 只动了 @aws-sdk 一族的 patch 位）；keep-alive 锚点 pristine line 620 唯一命中（host-webserver
 /// 上游未变）。dsh 主包 docs 无变化，没有新增升级指南。cua-windows 包仍自带 helper（86 文件；
 /// 原生 helper 重新构建，JS 未变）。DSH_MAX_ADAPTED 维持 (0,3,0)。
-const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 3, 0);
+/// 0.4.0-alpha.1 复查（2026-12-23，跨小版本线 0.3.0→0.4.0：两个 registry 各一次隔离安装逐项 grep +
+/// 与真机已装的 rc.4 逐文件比对 + 隔离空 home 起服务实测）：87/87 钉版子依赖发布完整（95/92/87；
+/// 依赖表移除 workflow/Ralph/agent-tool-presentation 一族、新增 dsh-progress-updates 等；vendor 五包
+/// 换到 alpha 预发布范围，include 代码未变，loader/cordis 只做服务键名规范化）；集成面八项全存活、
+/// 位置有挪动（见 DSH_VERSION 注释）；换证（303 + Set-Cookie）、remote.mux 升级（带 cookie 101、
+/// 不带 401）实测通过；keep-alive 锚点 pristine line 614 唯一命中。`credentials` 条目成为启动必需项，
+/// 无凭据文件时空凭据可启动。中间的 0.3.0-rc.5（只挂 next）被 alpha.1 盖过、未单独适配。
+/// **DSH_MAX_ADAPTED 升到 (0,4,0)**。
+const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 4, 0);
 
 /// ⚠️ 运行时升级纪律（真实事故两次，教训见 docs/lessons/2026-09-15-runtime-upgrade-whilst-running.md）：
 /// **执行 npm install 升级运行时前，必须确认用户已关闭 dsh-desktop 应用。**
@@ -3728,10 +3751,15 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         // 0.1.x 全系列 ≤ (0,2,3)：放行（历史基线都在适配线内）
         assert!(version_triple("0.1.7-rc.2").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.1.8").unwrap() <= DSH_MAX_ADAPTED);
-        // 预发布段按其所属三元组参与比较：0.3.1-alpha 起视为需要壳配套适配——必须拦
-        assert!(version_triple("0.3.1-alpha.1").unwrap() > DSH_MAX_ADAPTED);
-        assert!(version_triple("0.3.1").unwrap() > DSH_MAX_ADAPTED);
-        assert!(version_triple("0.4.0").unwrap() > DSH_MAX_ADAPTED);
+        // 0.4.0 线（2026-12-23 复查 alpha.1 后放行；跨小版本线，DSH_MAX_ADAPTED 升到 (0,4,0)）：
+        // 预发布与正式都在适配线内
+        assert!(version_triple("0.4.0-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
+        assert!(version_triple("0.4.0").unwrap() <= DSH_MAX_ADAPTED);
+        // 预发布段按其所属三元组参与比较：0.4.1-alpha 起视为需要壳配套适配——必须拦
+        // （0.3.1 线随适配线抬到 0.4.0 一并放行，与此前 0.2.4 之类的情形相同：三元组护栏只认到线）
+        assert!(version_triple("0.4.1-alpha.1").unwrap() > DSH_MAX_ADAPTED);
+        assert!(version_triple("0.4.1").unwrap() > DSH_MAX_ADAPTED);
+        assert!(version_triple("0.5.0").unwrap() > DSH_MAX_ADAPTED);
         // 0.1.6 系列（含 alpha/正式）≤ 当前适配线：放行（2026-09-09 评估
         // 11 个依赖包零 diff，零破坏后放行）
         assert!(version_triple("0.1.6-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
