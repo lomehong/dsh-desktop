@@ -668,10 +668,7 @@ fn handle_cli_action(app: &tauri::AppHandle, argv: &[String]) -> bool {
     for a in argv {
         let matched = match a.as_str() {
             "--open-main" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+                webview::show_main_window(app);
                 tray::clear_unread(app);
                 true
             }
@@ -683,10 +680,7 @@ fn handle_cli_action(app: &tauri::AppHandle, argv: &[String]) -> bool {
             "--connect-remote" => {
                 webview::navigate_to_loader(app);
                 status::connect_screen(app, "连接远程实例");
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+                webview::show_main_window(app);
                 true
             }
             "--open-log" => {
@@ -728,10 +722,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             let args: Vec<String> = argv.iter().cloned().collect();
             if !handle_cli_action(app, &args[1.min(args.len())..]) {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+                webview::show_main_window(app);
                 // 用户已看向主窗口：未读角标清零（D1）
                 tray::clear_unread(app);
             }
@@ -900,8 +891,25 @@ fn main() {
                     if crate::settings::load().close_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                        // 关到托盘：窗口隐藏后 WebView2 照常合成页面（见
+                        // webview::suspend_main_rendering 的文档），挂起渲染。
+                        webview::suspend_main_rendering(window.app_handle());
                     }
                     // close_to_tray=false：不拦截，走默认关闭 → 应用退出 → RunEvent::Exit 清理
+                }
+            }
+            // 最小化 → 挂起 webview 渲染；还原（Resized 且未最小化）→ 放回。
+            // wry 在最小化分支不碰 WebView2 的 IsVisible，而 WebView2 又不做原生
+            // 遮挡检测——不挂起的话空闲页面照常合成（实测定案见
+            // webview::suspend_main_rendering 的文档）。恢复显示的路径统一经
+            // webview::show_main_window 放回渲染。
+            if let tauri::WindowEvent::Resized(_) = event {
+                if window.label() == "main" {
+                    if window.is_minimized().unwrap_or(false) {
+                        webview::suspend_main_rendering(window.app_handle());
+                    } else {
+                        webview::resume_main_rendering(window.app_handle());
+                    }
                 }
             }
             // Moved/Resized 也即时刷新状态（不落盘——避免拖拽期频繁 IO；

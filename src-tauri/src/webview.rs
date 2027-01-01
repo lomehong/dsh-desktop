@@ -931,6 +931,64 @@ pub fn clear_browsing_data(app: &tauri::AppHandle) {
     }
 }
 
+/// 主窗口 webview 的渲染挂起/恢复（WebView2 Controller 的 IsVisible 开关）。
+///
+/// 为什么需要它（2027-01-01 实测定案）：WebView2 只在 Controller 的 `IsVisible=false`
+/// 时才停止渲染；wry 在窗口最小化（`WM_SIZE`/`SIZE_MINIMIZED` 分支）与窗口隐藏时
+/// 都不改这个开关（wry webview2/mod.rs 只在建窗与 set_visible 调用），而
+/// WebView2 不做原生窗口遮挡检测——最小化、关到托盘（`window.hide()`）之后页面
+/// 照常合成。本机实测（dsh 0.4.1-alpha.2 + 用户 profile）：空闲页面持续产出约
+/// 3.7 MB/s 的合成数据，渲染进程与 GPU 进程各占 10–16% 单核、DWM 再叠加一层数
+/// 十 MHz 的重合成——对常驻托盘的应用是纯浪费。挂起后 WebView2 停止产出帧，
+/// 页面脚本/定时器照常（`w.eval`、cookie 兜底、套件进度都不受影响），恢复显示
+/// 时自动重绘。
+///
+/// 实现通道：`Manager::get_webview`（Controller 级可见性）被 tauri 的 `unstable`
+/// 特性门控，稳定通道是 `with_webview` → `PlatformWebview::controller()` 直调
+/// `SetIsVisible`。闭包经运行时投递主线程执行（Controller 方法要求 UI 线程）。
+/// macOS 不需要：AppKit/WebKit 在窗口不可见时自然暂停渲染，保持原状。
+///
+/// 调用点约定：最小化（`Resized` + `is_minimized`）与关到托盘（`CloseRequested`
+/// 的 hide 分支）挂起；一切把主窗口带回屏幕的路径（托盘 show/双击/二次启动/
+/// JumpList/守护聚焦/导航回加载页与 harness）经 `show_main_window` 或显式
+/// resume 恢复。只作用于 main——关于/设置等辅助窗页面静态、无持续合成，
+/// 隐藏后本就零开销，无需挂起。
+fn set_main_webview_rendering(app: &tauri::AppHandle, enabled: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.with_webview(move |platform| {
+            #[cfg(windows)]
+            {
+                let controller = platform.controller();
+                unsafe {
+                    let _ = controller.SetIsVisible(enabled);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (platform, enabled); // macOS：WebKit 自行暂停，无需干预
+            }
+        });
+    }
+}
+
+pub fn suspend_main_rendering(app: &tauri::AppHandle) {
+    set_main_webview_rendering(app, false);
+}
+
+pub fn resume_main_rendering(app: &tauri::AppHandle) {
+    set_main_webview_rendering(app, true);
+}
+
+/// 把主窗口带回屏幕并恢复渲染。所有「显示主窗口」的路径统一走这里，
+/// 避免挂起态下 show 了窗口却忘了放回 webview（表现为白屏）。
+pub fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.set_focus();
+        resume_main_rendering(app);
+    }
+}
+
 /// 创建主窗口（程序化创建以挂导航守卫；配置文件中 windows 留空）。
 /// 无边框：decorum 覆盖式标题栏（Windows 悬浮原生风格按钮；macOS Overlay 红绿灯）。
 /// 标题栏注入脚本按平台分叉：Windows 走官方同款标题栏模式（WINDOWS_TITLEBAR_MODE_JS，
@@ -1126,6 +1184,8 @@ pub fn navigate_to_harness(app: &tauri::AppHandle, launch_url: &str, auth_cookie
                 let _ = w.eval(&format!("location.replace('{launch_url}')"));
             }
         }
+        // 服务重启/远程重连可能发生在最小化或托盘隐藏期间——放回渲染（幂等）
+        resume_main_rendering(app);
         let _ = w.show();
         let _ = w.set_focus();
         // JS 兜底自愈：macOS 实测 WebKit 对「303 重定向 Set-Cookie」与 store 注入的
@@ -1171,6 +1231,8 @@ pub fn navigate_to_loader(app: &tauri::AppHandle) {
             "tauri://localhost/index.html"
         };
         let _ = w.eval(&format!("location.replace('{loader}')"));
+        // 可能在最小化/托盘隐藏期间被调用——先放回渲染再显示窗口
+        resume_main_rendering(app);
         let _ = w.show();
     }
 }

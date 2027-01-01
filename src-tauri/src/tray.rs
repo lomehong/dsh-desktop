@@ -798,9 +798,11 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 if let Some(w) = app.get_webview_window("main") {
                     if w.is_visible().unwrap_or(false) {
                         let _ = w.hide();
+                        // 关到托盘：挂起 webview 渲染（WebView2 隐藏窗口后照常合成，
+                        // 见 webview::suspend_main_rendering 的文档）
+                        crate::webview::suspend_main_rendering(app);
                     } else {
-                        let _ = w.show();
-                        let _ = w.set_focus();
+                        crate::webview::show_main_window(app);
                     }
                 }
                 // 用户已看向主窗口：未读角标清零（D1）
@@ -809,10 +811,7 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             "open-main" => {
                 // 打开主页面：等价 show 但聚焦到主界面（区别于 show 的「无焦点闪一下」）。
                 // 远程模式复用 navigate_to_harness 已就绪 origin；本地模式直接聚焦即可。
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+                crate::webview::show_main_window(app);
                 clear_unread(app);
             }
             "notifications" => {
@@ -1007,10 +1006,7 @@ pub fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             // 左键双击托盘：显示窗口
             if let tauri::tray::TrayIconEvent::DoubleClick { .. } = event {
                 let app = tray.app_handle().clone();
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                }
+                crate::webview::show_main_window(&app);
                 // 用户已看向主窗口：未读角标清零（D1）
                 clear_unread(&app);
             }
