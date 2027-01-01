@@ -19,19 +19,20 @@ use tauri::Manager;
 /// 解析成 alpha.2，缺 watchUserPatches 导出 → SyntaxError 启动即崩）。基线跟进
 /// 最新版 = 主子版本一致。根治需上游 exact 钉版或全局锁文件。
 ///
-//// 当前基线 0.4.1-alpha.1（2027-01-01 npm 逐包实测核查，对照真机已装的 0.4.0-rc.1；跨小版本线
-/// 0.4.0→0.4.1。上游 dist-tags：`alpha` 指 0.4.1-alpha.1，`latest`/`next` 指 0.4.0-rc.2，另有 `stage`
-/// 指 0.0.0-stage.1；壳按预发布感知择新取 alpha.1，中间的 0.4.0-rc.2 未单独适配）：
-/// 发布完整性 88/88 精确钉版子依赖在两个 registry 的 packument 里都有，隔离安装全部解析到 alpha.1
-/// （96 总依赖/93 个 @deepseek-ai/88 钉版；npmmirror 与 npmjs 各装出 819 包，包集合一致；rc.1 是
+///// 当前基线 0.4.1-alpha.2（2027-01-01 npm 逐包实测核查，对照真机已装的 0.4.0-rc.1；跨小版本线
+/// 0.4.0→0.4.1。上游 dist-tags：`alpha` 指 0.4.1-alpha.2，`latest`/`next` 指 0.4.0-rc.2，另有 `stage`
+/// 指 0.0.0-stage.1；壳按预发布感知择新取 alpha.2，中间的 0.4.0-rc.2 未单独适配）：
+/// 发布完整性 88/88 精确钉版子依赖在两个 registry 的 packument 里都有，隔离安装全部解析到 alpha.2
+/// （96 总依赖/93 个 @deepseek-ai/88 钉版；npmmirror 与 npmjs 各装出 820 包，包集合一致；rc.1 是
 /// 816 包）。依赖表相对 rc.1：零移除，新增 dsh-tool-cua；依赖层另多出 dsh-deepseek-account-notifications、
-/// dsh-shell-local。vendor 五包换到预发布范围（cordis ~4.3.1-alpha.1、schemastery ~3.21.1-alpha.1、
-/// cordis-plugin-timer ~1.4.1-alpha.1、cordis-plugin-loader ~1.3.1-alpha.1、cordis-plugin-include
-/// ~1.3.1-alpha.1；实际解析到 -alpha.2）——include 的代码未变（补丁算法不变），cordis 与 loader 的
-/// 改动是 fiber 生命周期 API（`fiber.isLive`/`isReady`/`isDisposed` 取代可空的 `fiber.uid` 与
-/// `assertActive()`、`CordisError` 改名 `FiberError`、bail/serial 在监听器返回 false 时提前终止）。
-/// 7 个官方连接器 bundle 也都在 alpha.1 发布，升级时的官方插件对齐没有缺口。
-/// 集成面八项全存活，位置有挪动：URL 打印 `${entry.label}: ${entry.url}`（web-app lib/index.js:174）/
+/// dsh-shell-local、dsh-file-lock。vendor 五包换到预发布范围（cordis ~4.3.1-alpha.3、schemastery
+/// ~3.21.1-alpha.3、cordis-plugin-timer ~1.4.1-alpha.3、cordis-plugin-loader ~1.3.1-alpha.3、
+/// cordis-plugin-include ~1.3.1-alpha.3；cosmokit 1.11.1-alpha.3）——include 的代码未变（补丁算法
+/// 不变），cordis 与 loader 的改动是 fiber 生命周期 API（`fiber.isLive`/`isReady`/`isDisposed` 取代
+/// 可空的 `fiber.uid` 与 `assertActive()`、`CordisError` 改名 `FiberError`、fiber 变 thenable、
+/// `fiber.inject` 改只读并新增 `fiber.setInject()`、反射服务与插件注册表移到 Context 的 symbol 键）。
+/// 7 个官方连接器 bundle 也都在 alpha.2 发布，升级时的官方插件对齐没有缺口。
+/// 集成面八项全存活，位置有挪动：URL 打印 `${entry.label}: ${entry.url}`（web-app lib/index.js:178）/
 /// remote.mux（api-gateway lib/index.js:142）/windows-titlebar 与 renderSlot（client-ui 包）/plugin
 /// --profile（dsh bin chunk bin-dHuM466v.js:37，原 bin-BZbjGkn1.js；`dsh plugin --profile <名> <pnpm
 /// 参数…>` 原样转发）/Set-Cookie（host-webserver lib/index.js 245）/keep-alive 锚点
@@ -41,16 +42,15 @@ use tauri::Manager;
 /// （lib/index.js:3418，原 3302）。dsh 主包 `bin` 入口未变（`dsh: lib/bin.js`）。
 /// 运行时行为在隔离 home 里实测（系统 Node 24.19.0 起服务）：GET 访问地址 → 303 + Set-Cookie
 /// （`dsh-auth-…; Max-Age=2592000; Path=/; HttpOnly; SameSite=Strict`）；带 cookie GET / → 200；不带
-/// cookie GET / 与升级 remote.mux → 401；带 cookie 升级 /api/remote.mux → 101。
-/// **上游已知缺陷（0.4.1-alpha.1 自带，壳不介入）**：上游默认 web profile 每次启动都打印
+/// cookie GET / 与升级 remote.mux → 401；带 cookie 升级 /api/remote.mux → 101。启动日志只有访问地址
+/// 一行（空 home 与已初始化 home 各两次）。
+/// **0.4.1-alpha.1 的上游缺陷已在 alpha.2 修复**：alpha.1 的默认 web profile 每次启动都打印
 /// `dsh: warning: 2 entries did not activate`——`approval`（`@deepseek-ai/dsh-user-approval`）报
-/// `fiber is pending: missing systemPrompt`，`permission`（`@deepseek-ai/dsh-permission-presets`）
-/// 随之等待 `approval`。空 home 与已初始化 home 都复现，静置 45 秒不自愈；0.4.0-rc.1 在完全相同的
-/// 条件下没有这两行。两个插件的源码新旧零差异，变化在 cordis/loader 对「fiber 的 init 里
-/// `await this.ctx.inject(…)`」的处理。后果是 fail-closed：沙箱内的常规工具调用照常执行，请求提升
-/// 权限（超出沙箱、`danger-full-access`）时不会弹审批，而是直接报 `SANDBOX_ESCALATION_UNAVAILABLE`
-/// 拒绝执行（`dsh-sandbox` 的 `approveEscalation`：`approver === void 0` 即抛）。壳不绕过它
-/// （不写 `approval` 条目的覆盖、不调整加载顺序）——这是上游 alpha 版的问题，等上游修。
+/// `fiber is pending: missing systemPrompt`，`permission`（`@deepseek-ai/dsh-permission-presets`）随之
+/// 等待；后果是提权类工具调用被 fail-closed 拒绝（`SANDBOX_ESCALATION_UNAVAILABLE`）。根因见 alpha.2
+/// 的升级指南 `cordis-fiber-inject`：`fiber.inject` 原地修改在首次通知后不再更新服务订阅，「即使新增
+/// 的依赖已可用，插件也可能仍在等待」；alpha.2 把它改成只读访问器 + `fiber.setInject()`。alpha.2 在
+/// 相同条件下四次启动均无此警告。壳 v0.1.107 从未发布过 alpha.1 基线，没有用户落在那个版本上。
 /// 电脑操作：`dsh-cua-windows` 的 npm 包自带 x64 官方 helper（89 文件）。上游 Web 组合的
 /// `dsh-web-app/cua.patch.yml` 去掉了 `cua-windows`/`cua-macos` 条目上的 `config: {agentPreset: ptc}`
 /// ——原生提供方不再给每个 Agent 注册电脑操作工具，改由预设加载 `@deepseek-ai/dsh-tool-cua`（条目
@@ -59,18 +59,24 @@ use tauri::Manager;
 /// 条目 id、`inject: [cuaEnabled]` 门控都没变（`runtime-group.js` 与 rc.1 逐字节相同），壳的托管块
 /// 只留用户自己的设置（见 cua_provider.rs）。上游另移除了内置「创造模式」预设 `preset-cordis`，
 /// Web 默认改为智能体模式（对 `preset-cordis` 的覆盖会被跳过并告警）。
-/// 上游这一版的其它破坏性变更（主包 docs/upgrade-guide 新增 v0.4.0-rc.2 的 1 份与 v0.4.1-alpha.1 的
-/// 17 份指南）：`agentPresets.recompose` 改 `select`、DeepSeekAccount 若干方法移除、SessionSnapshot
-/// 的 `pendingSubmissions` 改为对账后的 inbox、`IWorkspaces` 新增 `insideInstallationDirectory`、
-/// 本地 shell 提供方改对等依赖等——壳都不涉及；用户 profile 里自己的第三方插件经静态扫描也未引用
+/// 上游这一版的其它破坏性变更（主包 docs/upgrade-guide 新增 v0.4.0-rc.2 的 1 份、v0.4.1-alpha.1 的
+/// 28 份、v0.4.1-alpha.2 的 1 份指南）：`agentPresets.recompose` 改 `select`、DeepSeekAccount 若干方法
+/// 移除、SessionSnapshot 的 `pendingSubmissions` 改为对账后的 inbox、`IWorkspaces` 新增
+/// `insideInstallationDirectory` 与 `deleteSession`、本地 shell 提供方改对等依赖、函数插件改为按 effect
+/// 调用等——壳都不涉及；用户 profile 里自己的第三方插件（10 个 + dsh-context）经静态扫描也未引用
 /// 这些被移除/改名的 API。
+/// 发布窗口实测：alpha.2 发布（UTC 01-01 10:23）后约两小时内 npmmirror 对个别子包逐个滞后——
+/// 12:29 缺 dsh-session-title、12:34 缺 dsh-workspace（packument 都已列出该版本，安装时才报
+/// ETARGET），每次失败会触发镜像按需同步，12:43 整棵树装成。镜像 packument 带
+/// `Cache-Control: max-age=300`，同一份 npm 缓存 5 分钟内仍会拿到缺版本的旧元数据。壳的发布窗口
+/// 逻辑（同源 30 秒重试一次再换源）在这种情形下同源重试多半无效，靠退到官方源装成。
 /// profile 插件：经插件管理页装的官方插件是精确钉版的，新核心会跳过旧版本——核心版本变化时
 /// 壳用官方命令把钉在旧核心版本上的官方插件对齐到新核心同版本（align_official_plugins）。
 /// Node：dsh 的 engines 是 `^24.22.3 || >=26.13.1`，壳自带 24.19.0，npm 只告警（EBADENGINE）；
-/// 0.4.1-alpha.1 的 CLI 在 24.19.0 上实测能跑（--version / web --help / plugin --help / 真启动）。
+/// 0.4.1-alpha.2 的 CLI 在 24.19.0 上实测能跑（--version / web --help / plugin --help / 真启动）。
 /// 已知遗留持续：subagent-control `./list-agents` 导出未核（随 rc.2 遗留延续）。
 /// 真机冒烟待补，跑通前不宣称已验证。
-pub const DSH_VERSION: &str = "0.4.1-alpha.1";
+pub const DSH_VERSION: &str = "0.4.1-alpha.2";
 /// 便携 Node 版本（dsh rc.x 的 zstd 要求需要 Node 24）。
 const NODE_VERSION: &str = "24.19.0";
 /// 固定自带包管理器版本，禁止因系统 pnpm 或 latest 跨大版本而改变安装行为。
@@ -201,8 +207,18 @@ const PNPM_VERSION: &str = "10.34.5";
 /// 锚点 pristine line 614 唯一命中（host-webserver 上游未变）。**上游缺陷**：默认 web profile 每次启动
 /// `approval` 与 `permission` 两个条目都不激活（`fiber is pending: missing systemPrompt`），rc.1 无此
 /// 现象；后果是提权类工具调用被 fail-closed 拒绝（`SANDBOX_ESCALATION_UNAVAILABLE`），常规调用不受
-/// 影响——壳不绕过，详见 DSH_VERSION 注释。中间的 0.4.0-rc.2（挂 latest/next）未单独适配。
-/// **DSH_MAX_ADAPTED 升到 (0,4,1)**。
+/// 影响——壳不绕过。中间的 0.4.0-rc.2（挂 latest/next）未单独适配。
+/// **DSH_MAX_ADAPTED 升到 (0,4,1)**。这一版只做了本地提交（8f298bf）、没有发布：发布出去等于让
+/// 升级入口指向这个带缺陷的 alpha.1，决定留给用户；同日上游出了 alpha.2，见下条。
+/// 0.4.1-alpha.2 复查（2027-01-01，同线预发布 alpha.1→alpha.2：两个 registry 的 packument 逐包核验 +
+/// 各一次隔离安装逐项 grep + 与真机已装的 rc.1 逐文件比对 + 隔离 home 起服务实测）：88/88 钉版
+/// 子依赖发布完整（96/93/88，依赖表与 alpha.1 同构、零增删；vendor 五包从 -alpha.1 范围到 -alpha.3，
+/// include 代码仍未变）；集成面八项全存活（URL 打印 web-app lib:178、sanitizeProfile 3418）；
+/// 换证与 remote.mux 升级实测通过；keep-alive 锚点 pristine line 614 唯一命中。**alpha.1 的条目
+/// 不激活缺陷已修**（上游指南 cordis-fiber-inject：`fiber.inject` 改只读 + `setInject()`），alpha.2
+/// 在空 home 与已初始化 home 各启动两次，日志只有访问地址一行。上游新增 1 份指南，用户 profile 里
+/// 自己的插件未引用它点名的 API。镜像对刚发布的版本逐包滞后约两小时（见 DSH_VERSION 注释）。
+/// DSH_MAX_ADAPTED 维持 (0,4,1)。
 const DSH_MAX_ADAPTED: (u64, u64, u64) = (0, 4, 1);
 
 /// ⚠️ 运行时升级纪律（真实事故两次，教训见 docs/lessons/2026-09-15-runtime-upgrade-whilst-running.md）：
@@ -3774,9 +3790,10 @@ npm error notarget No matching version found for @d/four@4.0.0.\n\
         assert!(version_triple("0.4.0-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.4.0-rc.1").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.4.0").unwrap() <= DSH_MAX_ADAPTED);
-        // 0.4.1 线（2027-01-01 复查 alpha.1 后放行；跨小版本线，DSH_MAX_ADAPTED 升到 (0,4,1)）：
+        // 0.4.1 线（2027-01-01 复查 alpha.1、alpha.2 后放行；跨小版本线，DSH_MAX_ADAPTED 升到 (0,4,1)）：
         // 预发布与正式都在适配线内
         assert!(version_triple("0.4.1-alpha.1").unwrap() <= DSH_MAX_ADAPTED);
+        assert!(version_triple("0.4.1-alpha.2").unwrap() <= DSH_MAX_ADAPTED);
         assert!(version_triple("0.4.1").unwrap() <= DSH_MAX_ADAPTED);
         // 预发布段按其所属三元组参与比较：0.4.2-alpha 起视为需要壳配套适配——必须拦
         // （三元组护栏只认到线：更低的小版本线随适配线抬高一并放行）
