@@ -53,9 +53,12 @@ const COMPUTER_USE_PLUGIN: &str = "@deepseek-ai/dsh-computer-use";
 /// 官方 Cua Driver 提供方（历史提供方）：`managed_kind` 与防重复追加的判定仍按它识别
 /// 遗留的 Driver 块（refresh 对这种块不插手）。
 const NATIVE_PLUGIN: &str = "@deepseek-ai/dsh-experimental-computer-use-cua-driver-native";
-/// 上游 Web 组合自带的提供方配置（`cua.patch.yml` 里 `cua-windows` 的 config，rc.1 起在位）。
-/// 壳历年的托管块把它原样抄了一遍；精简时与它相同的提供方 config 不留——留着就是拿壳的
-/// 副本整键覆盖上游那份，上游以后往里加键会被盖掉。
+/// 上游 Web 组合曾经自带的提供方配置：`cua.patch.yml` 里 `cua-windows` 条目的 `config.agentPreset: ptc`
+/// （0.3.0-rc.1 起在位，**0.4.1 起上游去掉了**——原生提供方不再给每个 Agent 注册电脑操作工具，改由
+/// 预设加载 `@deepseek-ai/dsh-tool-cua`）。壳历年的托管块把它原样抄了一遍；精简旧块时与它相同的
+/// 提供方 config 不留——那是壳当年抄进去的副本，不是用户的设置。
+/// 这条规则只作用于待精简的旧 helper 块；0.4.1 起用户若在 overlay 里给 `cua-windows` 写这个 config，
+/// 含义是主动把提供方指到某个预设，那是用户条目、不带托管标记，壳不会碰。
 const UPSTREAM_PROVIDER_CONFIG: &str = "agentPreset: ptc";
 /// 托管块里壳写过的条目 id（上游 `cua.patch.yml` 里的 id）。不在表里的条目不是壳写的，原样保留。
 const SHELL_ENTRY_IDS: [&str; 6] = [
